@@ -52,6 +52,7 @@
 | golden-детерминизм | Анимации двигали golden между прогонами: `addStyleTag{animation:none}` не гасит Web Animations API (`element.animate`) | done 0.4.0: в `page.screenshot` добавлены `animations:'disabled'`, `caret:'hide'`; red-proof — fixture с WAAPI-боксом дрейфовал 0.067%, после — 0 |
 | shell-ловушка | `cmd /c "... & echo %ERRORLEVEL%"` раскрывает `%ERRORLEVEL%` на парсинге — маркер выхода врал (0 при реальном fail); маскировал красный selftest | done: `cmd /v:on /c "... & echo X=!ERRORLEVEL!"` (отложенное раскрытие); проверено — честный 0/1 |
 | CI flake | Прогон тега v0.4.0 упал на «error.png сохранён»: для connection-refused страницы Chromium может не иметь кадра для съёмки (локально Chrome рисует, Linux-Chromium — гонка); сам инструмент деградировал корректно — тест требовал невозможного | done 0.4.1: assertion перенесён на детерминированный кейс «отрисовалось → action упал» (новый knob `actionTimeoutMs` 100..120000, default 15000); connection-refused оставлен на status:error + no-abort |
+| capture-login UX | `--capture-login` игнорировал `--serve` (упирался в холодный порт, ECONNREFUSED — red-тест), а с полным URL без конфиг-файла умирал на «no config» до блока capture | done 0.4.2: capture стартует/ждёт serve и убивает его (тесты на exit 0 + порт свободен); полный http(s) URL = zero-config, state в `.ui-audit-auth.json`; headed-путь проверен живьём (видимое окно, Enter → state) |
 
 ## Что уже есть (не дублировать)
 

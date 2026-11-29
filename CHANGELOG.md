@@ -5,6 +5,16 @@ Tool version is stamped into every `report.json` as `toolVersion` and printed by
 directory updates all of them at once; check what a given report was produced
 with via its `toolVersion`.
 
+## 0.4.2 - 2026-11-29
+
+`--capture-login` became a one-command flow for cold apps:
+
+- `--serve` is now honored by `--capture-login`: the app is started, waited for,
+  and the login page opens against it (before, capture ignored `--serve` and hit
+  the cold port with ERR_CONNECTION_REFUSED - verified by a red self-test).
+- A full `http(s)` URL passed to `--capture-login` needs no config file - the
+  state saves to `.ui-audit-auth.json` in the current directory.
+
 ## 0.4.1 - 2026-11-29
 
 CI flake fix + a fail-fast knob for stuck selectors:

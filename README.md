@@ -119,6 +119,7 @@ node ../ui-audit/index.mjs --base-url http://h     # overrides config baseUrl
 node ../ui-audit/index.mjs --out dir --concurrency 4
 node ../ui-audit/index.mjs --version               # print tool version
 node ../ui-audit/index.mjs --capture-login /login   # log in once, save storage state
+node ../ui-audit/index.mjs --capture-login http://localhost:3000/login --serve "npm run dev"
 ```
 
 A single bare argument is the URL under audit (same as `--base-url`; giving both
@@ -129,7 +130,8 @@ in by hand, then saves the resulting cookies/localStorage to the config's
 `storageState` file (default `.ui-audit-auth.json`) when you press Enter in the
 terminal. Audits then run authenticated. `--headless` runs the capture without a
 window (for scripted logins); a `path` is resolved against `baseUrl`, or pass a full
-`http(s)` URL.
+`http(s)` URL — with a full URL no config file is needed at all. `--serve` works
+here too: one command boots a cold dev server and captures against it.
 
 Unknown flags are a tool error (exit 2), never silently swallowed.
 

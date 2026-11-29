@@ -375,6 +375,52 @@ const missCfg = mkCfg('auth-miss', {
 const rMiss = await run(missCfg);
 check(rMiss.status === 2 && rMiss.stderr.includes('storageState file not found'), `missing storageState is a tool error (exit ${rMiss.status})`);
 
+// ---- --capture-login honors --serve: one command captures against a cold app ----
+const net = await import('node:net');
+const probe = net.createServer();
+await new Promise((ok) => probe.listen(0, '127.0.0.1', ok));
+const capPort = probe.address().port;
+await new Promise((ok) => probe.close(ok));
+const capSrv = path.join(tmp, 'capsrv.cjs');
+fs.writeFileSync(capSrv, `const http=require('node:http');http.createServer((q,s)=>{s.writeHead(200,{'content-type':'text/html'});s.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>cap</title></head><body><main><h1>cap</h1><script>localStorage.setItem("ua-token","secret");</script></main></body></html>');}).listen(${capPort},'127.0.0.1');`);
+const CAP_STATE = path.join(tmp, 'cap-serve-state.json');
+const capCfg = mkCfg('cap-serve', {
+  baseUrl: `http://127.0.0.1:${capPort}`, viewport: vp, storageState: CAP_STATE,
+  goldenDir: 'cs-goldens', outDir: 'cs-out', pages: [{ name: 'auth', path: '/auth.html' }],
+});
+const rCapSrv = await runAnswer(capCfg, ['--capture-login', '/', '--serve', `"${process.execPath}" "${capSrv}"`, '--headless']);
+check(rCapSrv.status === 0 && fs.existsSync(CAP_STATE) && fs.readFileSync(CAP_STATE, 'utf8').includes('ua-token'),
+  `--capture-login starts --serve and captures against it (exit ${rCapSrv.status}) ${rCapSrv.stderr.slice(0, 120)}`);
+let capGone = false;
+for (let i = 0; i < 15 && !capGone; i++) {
+  try { await fetch(`http://127.0.0.1:${capPort}/`, { signal: AbortSignal.timeout(1000) }); } catch { capGone = true; }
+  if (!capGone) await new Promise((r) => setTimeout(r, 200));
+}
+check(capGone, 'the serve process is killed after capture');
+
+// ---- --capture-login with NO config file: a full URL is a complete config ----
+const noCfgDir = path.join(tmp, 'nocfg');
+fs.mkdirSync(noCfgDir, { recursive: true });
+const rCapNoCfg = await new Promise((res) => {
+  const c = spawn(process.execPath, [
+    path.join(here, 'index.mjs'), '--capture-login', `http://127.0.0.1:${capPort}/`,
+    '--serve', `"${process.execPath}" "${capSrv}"`, '--headless',
+  ], { stdio: ['pipe', 'pipe', 'pipe'], cwd: noCfgDir, env: { ...process.env } });
+  let out = '';
+  let err = '';
+  c.stdout.on('data', (d) => {
+    out += d;
+    if (out.includes('press Enter')) c.stdin.write('\n');
+  });
+  c.stderr.on('data', (d) => (err += d));
+  c.on('close', (status) => res({ status, stdout: out, stderr: err }));
+});
+const noCfgState = path.join(noCfgDir, '.ui-audit-auth.json');
+check(
+  rCapNoCfg.status === 0 && fs.existsSync(noCfgState) && fs.readFileSync(noCfgState, 'utf8').includes('ua-token'),
+  `--capture-login needs no config file when given a full URL (exit ${rCapNoCfg.status}) ${rCapNoCfg.stderr.slice(0, 100)}`,
+);
+
 server.close();
 console.log(failed === 0 ? 'SELFTEST OK' : `SELFTEST FAILED count=${failed}`);
 process.exit(failed === 0 ? 0 : 1);

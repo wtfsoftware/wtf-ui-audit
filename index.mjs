@@ -282,10 +282,12 @@ if (fs.existsSync(cfgPath)) {
 } else if (args.config) {
   console.error(`TOOL ERROR config not found: ${cfgPath}`);
   process.exit(2);
-} else if (cliUrl) {
+} else if (cliUrl || /^https?:\/\//i.test(String(args.captureLogin ?? ''))) {
   // zero-config: the URL is the config — one page "home" at "/"
-  cfg = normalizeConfig({ baseUrl: cliUrl, pages: [{ name: 'home', path: '/' }] });
-  console.log('CONFIG zero-config: auditing "/" as page "home" - run --init for a config file');
+  cfg = normalizeConfig({ baseUrl: cliUrl ?? args.captureLogin, pages: [{ name: 'home', path: '/' }] });
+  console.log(cliUrl
+    ? 'CONFIG zero-config: auditing "/" as page "home" - run --init for a config file'
+    : 'CONFIG zero-config: capturing the login URL - run --init for a config file');
 } else {
   console.error(
     `TOOL ERROR no ui-audit.config.json in ${ascii(path.dirname(cfgPath))} and no URL given; ` +
@@ -310,8 +312,14 @@ if (args.captureLogin) {
     process.exit(2);
   }
   let capBrowser = null;
+  let capServer = null;
   let capCode = 0;
   try {
+    // same contract as the audit flow: --serve starts the app and we wait for it
+    if (args.serve) {
+      capServer = spawn(String(args.serve), { shell: true, cwd: cfgDir, stdio: 'ignore', windowsHide: true });
+      await waitForUrl(new URL(target).origin, capServer);
+    }
     const launched = await launchBrowser({ headless: !!args.headless });
     capBrowser = launched.browser;
     const ctx = await launched.browser.newContext();
@@ -331,6 +339,7 @@ if (args.captureLogin) {
     capCode = 2;
   } finally {
     if (capBrowser) await capBrowser.close().catch(() => {});
+    killTree(capServer);
   }
   process.exit(capCode);
 }
