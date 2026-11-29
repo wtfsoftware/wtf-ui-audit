@@ -5,6 +5,15 @@ Tool version is stamped into every `report.json` as `toolVersion` and printed by
 directory updates all of them at once; check what a given report was produced
 with via its `toolVersion`.
 
+## 0.4.3 - 2026-11-29
+
+- `--serve` cleanup on Linux/macOS: dash (`/bin/sh`) forks for `sh -c`, so SIGKILL
+  of the shell pid left the dev-server grandchild alive holding the port (verified:
+  CI self-test FAIL "the serve process is killed after capture", and a shell-level
+  repro where sleep survives `kill -9` of the sh pid). The serve child now spawns
+  `detached` and `killTree` SIGKILLs the whole process group - which also covers a
+  group leader that already exited.
+
 ## 0.4.2 - 2026-11-29
 
 `--capture-login` became a one-command flow for cold apps:

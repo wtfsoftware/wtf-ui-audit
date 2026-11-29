@@ -42,9 +42,18 @@ async function waitForUrl(url, child, budgetMs = 30000) {
 }
 
 function killTree(child) {
-  if (!child || child.exitCode !== null) return;
-  if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']);
-  else child.kill('SIGKILL');
+  if (!child) return;
+  if (process.platform === 'win32') {
+    if (child.exitCode !== null) return;
+    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']);
+  }
+  // POSIX: detached (spawn sites) makes the shell a group leader, and the group SIGKILL
+  // catches the server grandchild a plain child.kill leaves holding the port (verified:
+  // dash forks for sh -c, sleep survives kill -9 of the sh pid; group kill also works
+  // after the leader exited and was reaped). ESRCH just means everything is already gone.
+  else {
+    try { process.kill(-child.pid, 'SIGKILL'); } catch { /* group already gone */ }
+  }
 }
 
 // Runs in the page: pure-DOM layout heuristics axe cannot see.
@@ -317,7 +326,7 @@ if (args.captureLogin) {
   try {
     // same contract as the audit flow: --serve starts the app and we wait for it
     if (args.serve) {
-      capServer = spawn(String(args.serve), { shell: true, cwd: cfgDir, stdio: 'ignore', windowsHide: true });
+      capServer = spawn(String(args.serve), { shell: true, cwd: cfgDir, stdio: 'ignore', windowsHide: true, detached: process.platform !== 'win32' });
       await waitForUrl(new URL(target).origin, capServer);
     }
     const launched = await launchBrowser({ headless: !!args.headless });
@@ -654,7 +663,7 @@ async function launchBrowser({ headless = true } = {}) {
 try {
   if (args.serve) {
     if (!baseUrl) throw new Error('--serve requires baseUrl (config, url argument or --base-url)');
-    server = spawn(String(args.serve), { shell: true, cwd: cfgDir, stdio: 'ignore', windowsHide: true });
+    server = spawn(String(args.serve), { shell: true, cwd: cfgDir, stdio: 'ignore', windowsHide: true, detached: process.platform !== 'win32' });
     await waitForUrl(baseUrl, server);
   }
   const launched = await launchBrowser();
