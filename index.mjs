@@ -17,6 +17,7 @@ import path from 'node:path';
 import {
   parseArgs, USAGE, normalizeConfig, variantKey, goldenName, baselineKey,
   applyBaseline, buildBaseline, resolveSeverity, buildJUnit, buildHtmlReport, ghLines,
+  extractLinks, scaffoldConfig,
 } from './lib.mjs';
 
 const require = createRequire(import.meta.url);
@@ -242,27 +243,59 @@ try {
     console.log(USAGE);
     process.exit(0);
   }
+  if (args.init) {
+    const target = path.resolve(args.config ?? 'ui-audit.config.json');
+    if (fs.existsSync(target)) {
+      console.error(`TOOL ERROR ${ascii(target)} already exists - edit it instead of running --init`);
+      process.exit(2);
+    }
+    let pkg = null;
+    try {
+      pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+    } catch {
+      /* no package.json: scaffold on framework defaults */
+    }
+    fs.writeFileSync(target, `${JSON.stringify(scaffoldConfig(pkg), null, 2)}\n`);
+    console.log(`INIT wrote ${ascii(target)} - start your dev server, then run: ui-audit`);
+    process.exit(0);
+  }
 } catch (e) {
   console.error(`TOOL ERROR ${e.message} (see --help)`);
   process.exit(2);
 }
 
-const cfgPath = path.resolve(args.config ?? 'ui-audit.config.json');
-if (!fs.existsSync(cfgPath)) {
-  console.error(`TOOL ERROR config not found: ${cfgPath}`);
+const cliUrl = args.baseUrl ?? args.url;
+if (cliUrl !== undefined && !/^https?:\/\//i.test(cliUrl)) {
+  console.error(`TOOL ERROR url must start with http:// or https://, got "${ascii(cliUrl)}"`);
   process.exit(2);
 }
+const cfgPath = path.resolve(args.config ?? 'ui-audit.config.json');
 let cfg;
-try {
-  cfg = normalizeConfig(JSON.parse(fs.readFileSync(cfgPath, 'utf8')));
-} catch (e) {
-  console.error(`TOOL ERROR ${ascii(e.message)}`);
+if (fs.existsSync(cfgPath)) {
+  try {
+    cfg = normalizeConfig(JSON.parse(fs.readFileSync(cfgPath, 'utf8')));
+  } catch (e) {
+    console.error(`TOOL ERROR ${ascii(e.message)}`);
+    process.exit(2);
+  }
+} else if (args.config) {
+  console.error(`TOOL ERROR config not found: ${cfgPath}`);
+  process.exit(2);
+} else if (cliUrl) {
+  // zero-config: the URL is the config — one page "home" at "/"
+  cfg = normalizeConfig({ baseUrl: cliUrl, pages: [{ name: 'home', path: '/' }] });
+  console.log('CONFIG zero-config: auditing "/" as page "home" - run --init for a config file');
+} else {
+  console.error(
+    `TOOL ERROR no ui-audit.config.json in ${ascii(path.dirname(cfgPath))} and no URL given; ` +
+      'try "ui-audit http://localhost:5173" or "ui-audit --init"',
+  );
   process.exit(2);
 }
 const cfgDir = path.dirname(cfgPath);
 const outDir = path.resolve(cfgDir, args.out ?? cfg.outDir ?? 'ui-audit-report');
 const goldenDir = path.resolve(cfgDir, cfg.goldenDir ?? 'goldens');
-const baseUrl = args.baseUrl ?? cfg.baseUrl ?? '';
+const baseUrl = cliUrl ?? cfg.baseUrl ?? '';
 const only = args.pages ? new Set(String(args.pages).split(',')) : null;
 const pages = (cfg.pages ?? []).filter((p) => !only || only.has(p.name));
 if (pages.length === 0) {
@@ -303,14 +336,16 @@ const sev = (id) => resolveSeverity(cfg.rules, id);
 async function runVariant(v) {
   const entry = {
     name: v.key, page: v.page.name, url: '', axe: [], heuristics: [], consoleErrors: [],
-    perf: null, diff: { status: 'ok', ratio: 0 }, status: 'ok', error: null,
+    perf: null, diff: { status: 'ok', ratio: 0 }, status: 'ok', error: null, errorShot: false,
     newFindings: 0, baselineFixed: 0,
   };
   const lines = [];
   const contextErrs = [];
   const reqFail = [];
+  let context = null;
+  let page = null;
   try {
-    const context = await browser.newContext({
+    context = await browser.newContext({
       viewport: v.vp,
       colorScheme: v.scheme,
       reducedMotion: v.rm ? 'reduce' : 'no-preference',
@@ -321,6 +356,7 @@ async function runVariant(v) {
     try {
       await context.addInitScript(() => {
         window.__uaLcp = 0;
+        window.__uaShifts = [];
         try {
           new PerformanceObserver((l) => {
             for (const e of l.getEntries()) window.__uaLcp = Math.max(window.__uaLcp, e.startTime);
@@ -328,8 +364,17 @@ async function runVariant(v) {
         } catch {
           /* LCP unsupported: budget check skips it */
         }
+        try {
+          // keep raw entries, not a sum: some builds flush delivery only when a later
+          // shift (the canary) wakes the engine, so real vs canary get split by startTime
+          new PerformanceObserver((l) => {
+            for (const e of l.getEntries()) if (window.__uaShifts.length < 500) window.__uaShifts.push({ v: e.value, t: e.startTime, i: e.hadRecentInput });
+          }).observe({ type: 'layout-shift', buffered: true });
+        } catch {
+          /* CLS unsupported: budget check skips it */
+        }
       });
-      const page = await context.newPage();
+      page = await context.newPage();
       page.setDefaultTimeout(15000);
       // favicon requests are timed racily (arrive before/after close) and a missing
       // favicon is not a UI-quality signal — filtering both paths keeps the gate deterministic
@@ -381,15 +426,57 @@ async function runVariant(v) {
       const perf = await page.evaluate(() => {
         const n = performance.getEntriesByType('navigation')[0];
         const r = (x) => (Number.isFinite(x) && x > 0 ? Math.round(x) : 0);
-        return { lcp: r(window.__uaLcp ?? 0), ttfb: n ? r(n.responseStart - (n.requestStart || n.fetchStart)) : 0, loadMs: n ? r(n.loadEventEnd - n.startTime) : 0 };
+        const shifts = (window.__uaShifts ?? []).filter((s) => !s.i);
+        const cls = shifts.reduce((a, s) => a + s.v, 0);
+        return { lcp: r(window.__uaLcp ?? 0), ttfb: n ? r(n.responseStart - (n.requestStart || n.fetchStart)) : 0, loadMs: n ? r(n.loadEventEnd - n.startTime) : 0, cls: Number.isFinite(cls) ? Number(cls.toFixed(4)) : 0, seen: (window.__uaShifts ?? []).length > 0 };
       });
+      // Some Chrome builds flush layout-shift delivery only when a later shift wakes the
+      // engine (verified: 158 stable/Windows delivered nothing to any observer). Force a
+      // known shift; if the engine still reports nothing, cls is null (unmeasurable) —
+      // never a false-green 0. Entries before the canary are the page's real CLS.
+      if (perf.cls === 0 && !perf.seen)
+        perf.cls = await page.evaluate(async () => {
+          if (!document.body) return null;
+          const t0 = performance.now();
+          const probe = document.createElement('div');
+          probe.style.cssText = 'height:240px;width:8px';
+          document.body.insertBefore(probe, document.body.firstChild);
+          await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
+          await new Promise((ok) => setTimeout(ok, 150));
+          probe.remove();
+          const s = window.__uaShifts ?? [];
+          if (!s.some((e) => e.t >= t0)) return null;
+          const real = s.filter((e) => e.t < t0 && !e.i).reduce((a, e) => a + e.v, 0);
+          return Number(real.toFixed(4));
+        });
+      delete perf.seen;
       if (cfg.budget) {
-        for (const [value, key] of [[perf.lcp, 'lcpMs'], [perf.ttfb, 'ttfbMs'], [perf.loadMs, 'loadMs']]) {
+        const unit = (key) => (key === 'cls' ? '' : 'ms');
+        for (const [value, key] of [[perf.lcp, 'lcpMs'], [perf.ttfb, 'ttfbMs'], [perf.loadMs, 'loadMs'], [perf.cls, 'cls']]) {
           const b = cfg.budget[key];
-          if (b != null && value > b) heur.push({ rule: 'perf-budget', selector: '', text: '', detail: `${key}=${value}ms budget=${b}ms` });
+          if (b == null) continue;
+          if (value == null)
+            heur.push({ rule: 'perf-budget', selector: '', text: '', detail: `${key} unmeasurable: the launched browser reported no layout-shift entries even for a forced canary shift` });
+          else if (value > b) heur.push({ rule: 'perf-budget', selector: '', text: '', detail: `${key}=${value}${unit(key)} budget=${b}${unit(key)}` });
         }
       }
       entry.perf = perf;
+      if (cfg.checkLinks) {
+        // Node-side GETs (no browser, no CORS): same-origin only, so an offline
+        // run never touches the internet; SPA hash routes collapse to base and drop out.
+        const hrefs = await page.evaluate(() => [...document.querySelectorAll('a[href]')].map((a) => a.href));
+        const dead = [];
+        await pool(extractLinks(page.url(), hrefs, cfg.maxLinks), 6, async (t) => {
+          try {
+            const resp = await fetch(t, { signal: AbortSignal.timeout(8000) });
+            if (resp.status >= 400) dead.push({ rule: 'broken-link', selector: '', text: '', detail: `${t} -> HTTP ${resp.status}` });
+            resp.body?.cancel().catch(() => {});
+          } catch (e) {
+            dead.push({ rule: 'broken-link', selector: '', text: '', detail: `${t} -> unreachable (${e.name})` });
+          }
+        });
+        heur.push(...dead);
+      }
       entry.heuristics.push(...heur.map((x) => ({ ...x, level: sev(x.rule) })));
 
       const shot = await page.screenshot({ type: 'png' });
@@ -417,6 +504,18 @@ async function runVariant(v) {
           if (entry.diff.status === 'fail') fs.writeFileSync(path.join(outDir, `${v.key}.diff.png`), PNG.sync.write(d));
         }
       }
+    } catch (e) {
+      // a screenshot of the failed state is the only way to triage a broken page from CI;
+      // taken here while the context is still open, the outer catch records the error
+      if (page) {
+        try {
+          fs.writeFileSync(path.join(outDir, `${v.key}.error.png`), await page.screenshot({ type: 'png', timeout: 5000 }));
+          entry.errorShot = true;
+        } catch {
+          /* page gone or undrawable: the text error is all we get */
+        }
+      }
+      throw e;
     } finally {
       await context.close().catch(() => {});
     }
@@ -465,20 +564,43 @@ async function runVariant(v) {
   console.log(lines.join('\n'));
 }
 
-try {
-  if (args.serve) {
-    if (!baseUrl) throw new Error('--serve requires baseUrl (config or --base-url)');
-    server = spawn(String(args.serve), { shell: true, cwd: cfgDir, stdio: 'ignore', windowsHide: true });
-    await waitForUrl(baseUrl, server);
-  }
-  browser = await chromium.launch({
+// Auto-detect a browser so a fresh machine works out of the box: installed Chrome ->
+// installed Edge -> the playwright-core chromium (`npx playwright-core install chromium`).
+// An explicit channel/executablePath skips the chain and fails loud if wrong.
+async function launchBrowser() {
+  const opts = {
     headless: true,
-    channel: cfg.channel ?? 'chrome',
-    executablePath: cfg.executablePath,
     // deterministic rendering across machines: fixed color profile, grayscale AA,
     // stable fonts, no overlay compositing surprises
     args: cfg.launchArgs ?? ['--force-color-profile=srgb', '--disable-lcd-text', '--hide-scrollbars', '--font-render-hinting=none'],
-  });
+  };
+  if (cfg.channel || cfg.executablePath) {
+    const b = await chromium.launch({ ...opts, channel: cfg.channel, executablePath: cfg.executablePath });
+    return { browser: b, name: cfg.channel ?? 'custom' };
+  }
+  const errs = [];
+  for (const ch of ['chrome', 'msedge', undefined]) {
+    try {
+      const b = await chromium.launch({ ...opts, channel: ch });
+      return { browser: b, name: ch ?? 'chromium' };
+    } catch (e) {
+      errs.push(`${ch ?? 'chromium'}: ${ascii(String(e && e.message ? e.message : e)).slice(0, 60)}`);
+    }
+  }
+  throw new Error(
+    `no browser found (${errs.join('; ')}) - install Chrome or Edge, run "npx playwright-core install chromium", or set channel/executablePath in the config`,
+  );
+}
+
+try {
+  if (args.serve) {
+    if (!baseUrl) throw new Error('--serve requires baseUrl (config, url argument or --base-url)');
+    server = spawn(String(args.serve), { shell: true, cwd: cfgDir, stdio: 'ignore', windowsHide: true });
+    await waitForUrl(baseUrl, server);
+  }
+  const launched = await launchBrowser();
+  browser = launched.browser;
+  console.log(`BROWSER ${launched.name}`);
   const variants = buildVariants(pages, cfg);
   const conc = args.concurrency !== undefined ? Number(args.concurrency) : cfg.concurrency;
   if (!Number.isInteger(conc) || conc < 1 || conc > 8) {

@@ -40,6 +40,14 @@
 | selftest | Базовый конфиг-файл selftest'а collided с default baseline-именем | done: переименован (bl-base.json) |
 | скилл ui-audit | Глобальный скилл описывал старую поверхность (viewport/ignoreRules, 3 действия, без baseline/severity/вариантов) — будущие сессии подключали бы проекты по устаревшему API | done: SKILL.md переписан под текущую поверхность |
 | дистрибуция | GitHub `wtfsoftware/ui-audit` содержал только старый начальный коммит (нет lib.mjs/тестов/фич) — CI-клоны тянули доисторический инструмент | done: v0.2.0 опубликован в origin/main (commit 4167196, tag `v0.2.0`); версионирование: `--version`, `toolVersion` в report.json, CHANGELOG.md, секция Versioning в README |
+| UX «скачал — заработало» | Без конфига инструмент падал с «config not found»; браузер жёстко `channel:'chrome'`; не было скаффолда | done 0.3.0: zero-config `ui-audit <url>`; `--init` с определением dev-порта из package.json; автоцепочка браузеров chrome→msedge→chromium + строка `BROWSER <name>` |
+| MASTER #10 | Третьим веб-виталом не было CLS | done 0.3.0: `budget.cls` (0..1), buffered layout-shift observer без input-caused сдвигов, `perf.cls` в отчёте |
+| MASTER | Мёртвые внутренние ссылки (404-роуты) не ловились | done 0.3.0: `checkLinks` (default off — SPA-ловушка history-fallback), `maxLinks` 30, только same-origin http(s) |
+| MASTER | Упавшую страницу в CI нельзя было триажить — только текст ошибки | done 0.3.0: `<variant>.error.png` + `errorShot` в report.json, ссылка в report.html |
+| selftest | Запрос `/` в fixture-сервере → `readFileSync(каталог)` → EISDIR убивал весь selftest | done: `/` → index.html, проверка isFile |
+| selftest | Red-proof битой страницы зависел от DNS (`//nonexistent.invalid`) — локальный security-ПО перехватывает DNS и отдаёт блок-страницы с HTTP-статусами (на этой машине: то 30s таймаут, то 401) | done: закрытый loopback-порт (`http://127.0.0.1:9/`) — детерминированный ERR_CONNECTION_REFUSED офлайн |
+| CLS canary | Chrome 158 stable/Windows не доставляет layout-shift записи ни одному observ’еру (проверено 7 probe-скриптами); плюс сдвиг до первой отрисовки — не сдвиг (нет предыдущего кадра) | done: сбор по-записный (`__uaShifts`), форсированный canary-сдвиг будит flush; молчащий движок → `cls:null` + finding `unmeasurable`, никогда ложный 0; fixture-сдвиг на 400ms (после paint) |
+| изоляция вариантов | Гипотеза «нужна изоляция context при --concurrency» | verified no-op: каждый вариант уже получает свой `browser.newContext` (задокументировано в SKILL.md) |
 
 ## Что уже есть (не дублировать)
 

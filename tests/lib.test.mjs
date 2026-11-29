@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   parseArgs, normalizeConfig, resolveSeverity, variantKey, goldenName, osTag,
   baselineKey, applyBaseline, buildBaseline, escapeHtml, buildJUnit, buildHtmlReport, ghLines,
-  USAGE, compileFilters,
+  USAGE, compileFilters, extractLinks, scaffoldConfig,
 } from '../lib.mjs';
 
 describe('parseArgs', () => {
@@ -15,9 +15,14 @@ describe('parseArgs', () => {
   it('rejects unknown flags instead of swallowing typos', () => {
     expect(() => parseArgs(['--baseurl', 'x'])).toThrow(/unknown flag: --baseurl/);
   });
-  it('rejects flags without value and bare positional args', () => {
+  it('rejects flag without value; takes one bare token as url, rejects a second', () => {
     expect(() => parseArgs(['--serve'])).toThrow(/--serve requires a value/);
-    expect(() => parseArgs(['oops'])).toThrow(/unexpected argument: oops/);
+    expect(parseArgs(['http://a']).url).toBe('http://a');
+    expect(() => parseArgs(['oops', 'again'])).toThrow(/unexpected argument: again/);
+  });
+  it('positional url and --base-url must not disagree', () => {
+    expect(parseArgs(['http://a', '--base-url', 'http://a']).url).toBe('http://a');
+    expect(() => parseArgs(['http://a', '--base-url', 'http://b'])).toThrow(/^url given twice: "http:\/\/a" and --base-url "http:\/\/b"$/);
   });
   it('boolean flags default false and camel alias exists for update-baseline', () => {
     expect(parseArgs([]).updateBaseline).toBe(false);
@@ -32,6 +37,8 @@ describe('normalizeConfig', () => {
     expect(c.viewports).toEqual([{ width: 1280, height: 800 }]);
     expect(c.diff).toEqual({ maxDiffRatio: 0.002, pixelThreshold: 0.1 });
     expect(c.concurrency).toBe(1);
+    expect(c.checkLinks).toBe(false);
+    expect(c.maxLinks).toBe(30);
   });
   it('keeps legacy singular viewport via viewports', () => {
     expect(normalizeConfig({ ...base(), viewport: { width: 800, height: 600 } }).viewports).toEqual([{ width: 800, height: 600 }]);
@@ -193,6 +200,12 @@ describe('normalizeConfig full branch coverage', () => {
     expect(() => normalizeConfig({ ...base(), budget: 'x' })).toThrow(/budget must be an object/);
     expect(() => normalizeConfig({ ...base(), budget: { lcpMs: -1 } })).toThrow(/budget.lcpMs must be a non-negative number/);
     expect(() => normalizeConfig({ ...base(), budget: { ttfbMs: 'x' } })).toThrow(/budget.ttfbMs must be a non-negative number/);
+    expect(() => normalizeConfig({ ...base(), budget: { cls: 1.5 } })).toThrow(/^config: budget.cls must be within 0\.\.1$/);
+    expect(() => normalizeConfig({ ...base(), budget: { cls: -0.1 } })).toThrow(/budget.cls must be a non-negative number/);
+    expect(() => normalizeConfig({ ...base(), checkLinks: 'yes' })).toThrow(/^config: checkLinks must be a boolean$/);
+    expect(() => normalizeConfig({ ...base(), maxLinks: 0 })).toThrow(/^config: maxLinks must be an integer 1\.\.500$/);
+    expect(() => normalizeConfig({ ...base(), maxLinks: 501 })).toThrow(/maxLinks/);
+    expect(() => normalizeConfig({ ...base(), maxLinks: 2.5 })).toThrow(/maxLinks/);
     expect(() => normalizeConfig({ ...base(), settleMs: -1 })).toThrow(/settleMs/);
   });
 });
@@ -263,6 +276,18 @@ describe('reports second layer', () => {
     });
     expect(warnHtml).toContain('meh (warn)');
   });
+  it('html: cls shown when present, absent for legacy reports; errorShot links failure screenshot', () => {
+    const rep = (over) => ({ generatedAt: '2026-01-01T00:00:00.000Z', baseUrl: 'http://b', pages: [page(over)] });
+    const withCls = buildHtmlReport(rep({ name: 'p', perf: { lcp: 1, ttfb: 2, loadMs: 3, cls: 0.17 } }));
+    expect(withCls).toContain('url: <code>http://x</code> · golden: ok (0.000%) · new=0 warn=0 fixed=0 · lcp=1ms ttfb=2ms load=3ms cls=0.17</p>');
+    const legacy = buildHtmlReport(rep({ name: 'p', perf: { lcp: 1, ttfb: 2, loadMs: 3 } }));
+    expect(legacy).toContain('load=3ms</p>');
+    expect(legacy).not.toContain('cls=');
+    const shotHtml = buildHtmlReport(rep({ name: 'e', status: 'error', error: 'nav died', errorShot: true }));
+    expect(shotHtml).toContain('e.error.png');
+    expect(shotHtml).toContain('failure screenshot');
+    expect(buildHtmlReport(rep({ name: 'e', status: 'error', error: 'nav died' }))).not.toContain('error.png');
+  });
 });
 
 // ---- third layer: kill the Stryker survivors (reports/mutation/mutation.json triage) ----
@@ -270,17 +295,67 @@ describe('reports second layer', () => {
 describe('mutant killers: args and usage', () => {
   it('exercises every declared flag by name (kills FLAG_SPEC string mutants)', () => {
     const a = parseArgs(['--config', 'c', '--pages', 'a,b', '--update', '--update-baseline',
-      '--serve', 'npm run dev', '--base-url', 'http://h', '--out', 'o', '--concurrency', '2', '--help', '--version']);
+      '--serve', 'npm run dev', '--base-url', 'http://h', '--out', 'o', '--concurrency', '2', '--help', '--version', '--init']);
     expect([a.config, a.pages, a.serve, a.baseUrl, a.out, a.concurrency]).toEqual(['c', 'a,b', 'npm run dev', 'http://h', 'o', '2']);
-    expect([a.update, a.updateBaseline, a.help, a.version]).toEqual([true, true, true, true]);
+    expect([a.update, a.updateBaseline, a.help, a.version, a.init]).toEqual([true, true, true, true, true]);
   });
   it('defaults every boolean flag to false', () => {
-    expect(parseArgs([])).toEqual({ update: false, 'update-baseline': false, help: false, version: false, updateBaseline: false });
+    expect(parseArgs([])).toEqual({ update: false, 'update-baseline': false, help: false, version: false, init: false, updateBaseline: false });
   });
   it('USAGE text lists every flag', () => {
-    for (const f of ['usage: ui-audit', '--config', '--pages', '--update-baseline', '--serve', '--base-url', '--out', '--concurrency', '--version']) {
+    for (const f of ['usage: ui-audit', '[url]', '--config', '--pages', '--update-baseline', '--serve', '--base-url', '--out', '--concurrency', '--init', '--version']) {
       expect(USAGE).toContain(f);
     }
+  });
+});
+
+describe('scaffoldConfig (--init)', () => {
+  it('prefers explicit --port, then a localhost URL port', () => {
+    expect(scaffoldConfig({ scripts: { dev: 'vite --port 8123' } }).baseUrl).toBe('http://localhost:8123');
+    expect(scaffoldConfig({ scripts: { dev: 'node server.js --port=9000' } }).baseUrl).toBe('http://localhost:9000');
+    expect(scaffoldConfig({ scripts: { start: 'open http://localhost:1234 && serve' } }).baseUrl).toBe('http://localhost:1234');
+  });
+  it('falls back to framework defaults, then vite', () => {
+    expect(scaffoldConfig({ scripts: { dev: 'next dev' } }).baseUrl).toBe('http://localhost:3000');
+    expect(scaffoldConfig({ scripts: { start: 'react-scripts start' } }).baseUrl).toBe('http://localhost:4200');
+    expect(scaffoldConfig({ scripts: { start: 'ng serve' } }).baseUrl).toBe('http://localhost:4200');
+    expect(scaffoldConfig({ scripts: { dev: 'vite' } }).baseUrl).toBe('http://localhost:5173');
+    expect(scaffoldConfig(null).baseUrl).toBe('http://localhost:5173');
+    expect(scaffoldConfig({}).baseUrl).toBe('http://localhost:5173');
+    expect(scaffoldConfig({ scripts: {} }).baseUrl).toBe('http://localhost:5173');
+  });
+  it('template shape passes normalizeConfig with desktop+mobile', () => {
+    const cfg = scaffoldConfig(null);
+    expect(cfg.pages).toEqual([{ name: 'home', path: '/' }]);
+    expect(() => normalizeConfig(cfg)).not.toThrow();
+    expect(cfg.viewports).toEqual([{ width: 1280, height: 800 }, { width: 375, height: 812 }]);
+  });
+});
+
+describe('extractLinks', () => {
+  const base = 'http://h:8080/app/page?x=1';
+  it('keeps same-origin http(s) targets, resolves relative ones', () => {
+    expect(extractLinks(base, ['/other', 'sub/page.html', '/p?a=1#z'], 30)).toEqual([
+      'http://h:8080/other',
+      'http://h:8080/app/sub/page.html',
+      'http://h:8080/p?a=1',
+    ]);
+  });
+  it('drops other schemes, foreign origins (incl. scheme change), hash-only and self links, and unparseable hrefs', () => {
+    expect(extractLinks(base, ['mailto:a@b.c', 'tel:+1', 'javascript:void(0)', 'data:text/html,x',
+      'http://[::1', 'https://evil.example/x', 'https://h:8080/tls', '#frag', '?x=1', base, ''], 30)).toEqual([]);
+  });
+  it('dedupes hash and duplicate targets, keeps query strings, caps at max', () => {
+    expect(extractLinks(base, ['/p#a', '/p', '/p?x=2', '/q', '/r'], 2)).toEqual(['http://h:8080/p', 'http://h:8080/p?x=2']);
+  });
+  it('invalid base throws (callers pass a real page url, so fail loudly)', () => {
+    expect(() => extractLinks('not a url', ['/x', 'http://h:8080/x'], 30)).toThrow(TypeError);
+  });
+  it('keeps https links on an https base (the protocol guard allows both schemes)', () => {
+    expect(extractLinks('https://site.test/a', ['https://site.test/b'], 30)).toEqual(['https://site.test/b']);
+  });
+  it('drops other schemes even when the base has an opaque origin (protocol guard, not origin guard)', () => {
+    expect(extractLinks('file:///home/x/index.html', ['javascript:void(0)', 'mailto:a@b.c'], 30)).toEqual([]);
   });
 });
 
@@ -327,7 +402,10 @@ describe('mutant killers: accepted boundaries', () => {
     expect(() => normalizeConfig({ ...base(), diff: { maxDiffRatio: 0, pixelThreshold: 1 } })).not.toThrow();
     expect(() => normalizeConfig({ ...base(), diff: { maxDiffRatio: 1, pixelThreshold: 0 } })).not.toThrow();
     expect(() => normalizeConfig({ ...base(), viewports: [{ width: 120, height: 120 }] })).not.toThrow();
-    expect(() => normalizeConfig({ ...base(), budget: { lcpMs: 0, ttfbMs: 0, loadMs: 0 } })).not.toThrow();
+    expect(() => normalizeConfig({ ...base(), budget: { lcpMs: 2500, ttfbMs: 800, loadMs: 3000, cls: 0 } })).not.toThrow();
+    expect(() => normalizeConfig({ ...base(), budget: { cls: 1 } })).not.toThrow();
+    expect(() => normalizeConfig({ ...base(), checkLinks: true, maxLinks: 1 })).not.toThrow();
+    expect(() => normalizeConfig({ ...base(), maxLinks: 500 })).not.toThrow();
     expect(() => normalizeConfig({ ...base(), settleMs: 0 })).not.toThrow();
     expect(() => normalizeConfig({ ...base(), reducedMotion: false })).not.toThrow();
     expect(() => normalizeConfig({ ...base(), pages: [{ name: 'a', path: '/', ignore: ['body'] }] })).not.toThrow();
@@ -420,6 +498,7 @@ describe('mutant killers: report content', () => {
     expect(html).toContain('<section class="pass">');
     expect(html).not.toContain('diff overlay');
     expect(html).toContain('golden: ok (0.000%)');
+    expect(html).toContain('fixed=0</p>');
   });
   it('html: size-mismatch marks section fail', () => {
     expect(buildHtmlReport(mk({ diff: { status: 'size-mismatch', ratio: 1 } }))).toContain('<section class="fail">');

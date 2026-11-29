@@ -1,8 +1,22 @@
 # ui-audit
 
 Headless UI quality gate for any web UI. One CLI, zero deps in the host project:
-a11y (axe-core WCAG 2.2 AA), layout heuristics, HTTP status checks, perf budgets,
-and golden-screenshot regression via playwright-core + your installed Chrome.
+a11y (axe-core WCAG 2.2 AA), layout heuristics, HTTP status and broken-link
+checks, perf budgets (LCP/TTFB/load/CLS), and golden-screenshot regression via
+playwright-core + any installed Chromium-family browser.
+
+## Quick start
+
+```
+git clone https://github.com/wtfsoftware/ui-audit && cd ui-audit && npm ci
+
+node index.mjs http://localhost:5173    # zero-config: audits "/" as page "home"
+node index.mjs --init                   # or scaffold ui-audit.config.json from package.json
+node index.mjs                          # then run with the config
+```
+
+No config and no URL is a tool error that tells you both of the above. Not on
+npm yet (name/account pending) — clone or `npx github:wtfsoftware/ui-audit`.
 
 ## Use from a project
 
@@ -26,7 +40,9 @@ and golden-screenshot regression via playwright-core + your installed Chrome.
   "checkOverlap": false,
   "checkFocus": true,
   "concurrency": 1,
-  "budget": { "lcpMs": 2500, "ttfbMs": 800 },
+  "budget": { "lcpMs": 2500, "ttfbMs": 800, "cls": 0.1 },
+  "checkLinks": false,
+  "maxLinks": 30,
   "diff": { "maxDiffRatio": 0.002, "pixelThreshold": 0.1 },
   "ignoreConsole": ["some-third-party-widget\\.com"],
   "ignoreRequests": ["^https://fonts\\.g"],
@@ -59,20 +75,43 @@ and golden-screenshot regression via playwright-core + your installed Chrome.
   still works (maps to `off`).
 - `ignoreConsole`/`ignoreRequests` — case-insensitive regex strings for third-party
   noise (favicon failures are always ignored).
-- `budget` — perf budgets from the Performance API: `lcpMs`, `ttfbMs`, `loadMs`.
+- `budget` — perf budgets from the Performance API: `lcpMs`, `ttfbMs`, `loadMs`,
+  `cls` (0..1; input-caused layout shifts excluded). CLS is measured per-entry and
+  cross-checked with a forced canary shift on engines that never flush layout-shift
+  delivery (some Chrome builds): such browsers report `cls: null` plus an
+  `unmeasurable` finding rather than a fake 0.
+- `checkLinks` (default `false`) — GET every same-origin `<a href>` (hash stripped,
+  deduped, capped at `maxLinks`, default 30) and report `status >= 400` as
+  `broken-link`. Off by default: a client-routed SPA behind a history-fallback dev
+  server answers 200 for everything, so the check pays off on static exports and
+  SSR/multi-page routes. Never fetches off-origin or non-http links, so it is safe
+  offline.
+
+## Browser
+
+Auto-detected, in order: installed **Chrome** -> installed **Edge** -> the
+playwright-core **chromium** (install once with `npx playwright-core install
+chromium`). Each run prints `BROWSER <name>`. To pin one explicitly set
+`"channel": "chrome" | "msedge"` or `"executablePath": "..."` in the config —
+that skips the fallback chain and fails loudly if the path is wrong.
 
 ## CLI
 
 ```
-node ../ui-audit/index.mjs                      # audit, exit 1 on findings
-node ../ui-audit/index.mjs --update             # re-pin goldens (intentional redesign)
-node ../ui-audit/index.mjs --update-baseline    # pin current findings as the baseline
-node ../ui-audit/index.mjs --pages a,b          # subset by page name
+node ../ui-audit/index.mjs http://localhost:5173   # zero-config: one page "/"
+node ../ui-audit/index.mjs --init                  # scaffold config from package.json
+node ../ui-audit/index.mjs                         # audit with config, exit 1 on findings
+node ../ui-audit/index.mjs --update                # re-pin goldens (intentional redesign)
+node ../ui-audit/index.mjs --update-baseline       # pin current findings as the baseline
+node ../ui-audit/index.mjs --pages a,b             # subset by page name
 node ../ui-audit/index.mjs --serve "npx vite preview --port 4173"
-node ../ui-audit/index.mjs --base-url http://h  # overrides config baseUrl
+node ../ui-audit/index.mjs --base-url http://h     # overrides config baseUrl
 node ../ui-audit/index.mjs --out dir --concurrency 4
-node ../ui-audit/index.mjs --version           # print tool version
+node ../ui-audit/index.mjs --version               # print tool version
 ```
+
+A single bare argument is the URL under audit (same as `--base-url`; giving both
+with different values is an error).
 
 Unknown flags are a tool error (exit 2), never silently swallowed.
 
@@ -101,7 +140,8 @@ exception); `target-spacing` (WCAG 2.2 SC 2.5.8 24px spacing box — axe covers 
 the AAA 44px rule); `focus-invisible` (`:focus-visible` outline removed with no
 replacement); `text-overlap` (opt-in `checkOverlap`: covered by another element via
 hit-testing); console/page errors and failed requests (severity via `rules.net`);
-perf budgets; golden screenshot diff.
+`broken-link` (opt-in `checkLinks`); perf budgets (`lcpMs`, `ttfbMs`, `loadMs`,
+`cls`); golden screenshot diff.
 
 ## Goldens and determinism
 
@@ -131,8 +171,9 @@ back). Warn-severity findings never enter the baseline.
 
 `<outDir>/report.json` (full detail, UTF-8), `report.html` (self-contained page
 with screenshots and diff overlay), `report.junit.xml` (one testcase per finding +
-golden check). With `GITHUB_ACTIONS` set, error-level findings are additionally
-emitted as `::error` annotations (capped at 50).
+golden check). A page that errors mid-run also saves `<variant>.error.png`
+(`errorShot: true` in the report, linked from the HTML). With `GITHUB_ACTIONS` set,
+error-level findings are additionally emitted as `::error` annotations (capped at 50).
 
 Exit codes: **0** clean (or only warn findings), **1** findings, **2** tool error.
 Console output is ASCII-only (cp1251 safe).
@@ -148,9 +189,13 @@ npm run mutate    # Stryker mutation gate on lib.mjs (break: 70)
 
 `lib.mjs` holds all pure logic (args, config, baseline, reports) and is unit- and
 mutation-tested; `index.mjs` is the playwright harness covered by the e2e self-test.
+`.github/workflows/ci.yml` runs both on ubuntu (node 20/22); Chrome is preinstalled
+on the runner, which exercises browser auto-detection.
 
 ## Known limitations
 
 - Region masks follow current bounding boxes (see `ignore` above).
+- `checkLinks` needs the server to answer dead routes with a real 4xx; a dev
+  server with history fallback answers 200 for everything.
 - `minimatch` advisory (GHSA-g3hv-75wg-m249) in the dev-only stryker chain has no
   upstream fix; not shipped, globs are local-only.

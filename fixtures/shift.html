@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>shift fixture</title>
+    <style>
+      body { font-family: Arial, sans-serif; margin: 0; background: #fff; color: #111; }
+      main { padding: 24px; max-width: 720px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Shifting page</h1>
+      <p>Content pushed down by a banner inserted after load - a real cumulative layout shift.</p>
+    </main>
+    <script>
+      // shift only after the page has definitely painted: layout shifts before the
+      // first paint are not shifts (no previous frame), engines correctly report 0
+      setTimeout(() => {
+        const banner = document.createElement('div');
+        banner.style.height = '140px';
+        banner.style.background = '#eef2ff';
+        const main = document.querySelector('main');
+        main.insertBefore(banner, main.firstChild);
+      }, 400);
+    </script>
+  </body>
+</html>

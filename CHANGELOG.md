@@ -5,6 +5,34 @@ Tool version is stamped into every `report.json` as `toolVersion` and printed by
 directory updates all of them at once; check what a given report was produced
 with via its `toolVersion`.
 
+## 0.3.0 - 2026-11-29
+
+Public-tool onboarding ("downloaded - it works") plus engine depth:
+
+- Zero-config: `ui-audit http://localhost:5173` audits `/` as page "home"
+  with no config file; a bare token that is not an `http(s)` URL and a
+  positional URL conflicting with `--base-url` are tool errors (exit 2).
+- `--init` writes a `ui-audit.config.json` template, guessing the dev port
+  from `package.json` scripts (`--port N`, a localhost URL, then
+  vite/next/react-scripts/ng defaults); refuses to overwrite.
+- Browser auto-detection: installed Chrome -> installed Edge -> bundled
+  chromium (`npx playwright-core install chromium`); the launched browser is
+  printed (`BROWSER <name>`). Explicit `channel`/`executablePath` skips the
+  chain and fails loud.
+- CLS as a third perf budget: `budget.cls` (0..1), collected from a buffered
+  `layout-shift` observer with input-caused shifts excluded. Browsers that flush
+  layout-shift delivery only on a later shift (verified: Chrome 158 stable) are
+  probed with a forced canary shift; if the engine reports nothing at all, `cls`
+  is `null` ("unmeasurable" finding) instead of a false-green 0. `perf.cls` in
+  `report.json`, `cls=` in `report.html`.
+- `checkLinks` (default off): same-origin `<a href>` targets are GET-ed and
+  404s reported as `broken-link`; external, mailto/tel/hash links are never
+  fetched, `maxLinks` caps the set (default 30).
+- Failed pages save `<variant>.error.png` and `report.html` links it
+  (`errorShot: true` in `report.json`).
+- CI: GitHub Actions workflow (ubuntu, node 20/22) running unit tests and
+  the e2e self-test.
+
 ## 0.2.0 - 2026-11-29
 
 - Strict CLI: documented `--base-url` actually honored (was silently ignored),

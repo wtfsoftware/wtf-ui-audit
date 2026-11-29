@@ -16,8 +16,9 @@ fs.mkdirSync(tmp, { recursive: true });
 // a realistic framework 404: valid clean HTML served with status 404
 const NOT_FOUND = '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Not Found</title></head><body><main><h1>404 Not Found</h1><p>The requested page does not exist.</p></main></body></html>';
 const server = http.createServer((req, res) => {
-  const file = path.join(here, 'fixtures', decodeURIComponent(req.url.split('?')[0]));
-  if (!file.startsWith(path.join(here, 'fixtures')) || !fs.existsSync(file)) {
+  const reqPath = decodeURIComponent(req.url.split('?')[0]);
+  const file = path.join(here, 'fixtures', reqPath.endsWith('/') ? `${reqPath}index.html` : reqPath);
+  if (!file.startsWith(path.join(here, 'fixtures')) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
     res.writeHead(404, { 'content-type': 'text/html; charset=utf-8' });
     res.end(NOT_FOUND);
     return;
@@ -49,6 +50,20 @@ const run = (cfgPath, extra = [], env = {}) =>
     c.on('close', (status) => res({ status, stdout, stderr }));
   });
 const readReport = (out) => JSON.parse(fs.readFileSync(path.join(tmp, out, 'report.json'), 'utf8'));
+// run without --config from a chosen cwd (zero-config / --init paths)
+const run0 = (argv, cwd) =>
+  new Promise((res) => {
+    const c = spawn(process.execPath, [path.join(here, 'index.mjs'), ...argv], {
+      cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env },
+    });
+    let stdout = '';
+    let stderr = '';
+    c.stdout.on('data', (d) => (stdout += d));
+    c.stderr.on('data', (d) => (stderr += d));
+    c.on('close', (status) => res({ status, stdout, stderr }));
+  });
 
 let failed = 0;
 const check = (ok, what) => {
@@ -111,11 +126,14 @@ const pkgVer = JSON.parse(fs.readFileSync(path.join(here, 'package.json'), 'utf8
 const rv = await run(b1Cfg, ['--version']);
 check(rv.status === 0 && rv.stdout.trim() === `ui-audit ${pkgVer}`, `--version prints ${pkgVer} (exit ${rv.status})`);
 check(rep3.toolVersion === pkgVer, 'report.json records toolVersion');
+check(/BROWSER \S+/.test(r1.stdout), 'run reports which browser it launched');
 
 // ---- bug 2 (red proof): one broken page must not abort the other pages ----
 const brokenCfg = mkCfg('broken', {
   baseUrl: base, viewport: vp, goldenDir: 'broken-goldens', outDir: 'broken-out',
-  pages: [{ name: 'broken', path: '//nonexistent.invalid' }, goodDef],
+// closed loopback port: deterministic ERR_CONNECTION_REFUSED even where local
+// security software intercepts DNS and serves block pages with HTTP statuses
+  pages: [{ name: 'broken', path: 'http://127.0.0.1:9/' }, goodDef],
 });
 const rBroken = await run(brokenCfg);
 const repBroken = readReport('broken-out');
@@ -123,6 +141,8 @@ const brokenE = repBroken.pages.find((p) => p.page === 'broken');
 const goodInBroken = repBroken.pages.find((p) => p.page === 'good');
 check(rBroken.status === 1, `broken page exits 1 (findings), not 2 (tool error) (got ${rBroken.status})`);
 check(brokenE?.status === 'error' && !!brokenE.error, 'broken page recorded with status=error');
+check(fs.existsSync(path.join(tmp, 'broken-out', 'broken@800x600-light.error.png')), 'failed page screenshot saved as error.png');
+check(brokenE?.errorShot === true, 'report marks errorShot on the failed page');
 check(goodInBroken && goodInBroken.status === 'ok', 'good page completed in the same run (no abort-all)');
 
 // ---- bug 3 red proof covered by main run: bad-status on clean 404 doc ----
@@ -229,6 +249,66 @@ check(rConc.status === 1 && /TOTAL pages=3/.test(rConc.stdout), 'concurrency 3 r
 const ghCfg = mkCfg('gh', { baseUrl: base, viewport: vp, goldenDir: 'g-goldens', outDir: 'g-out', pages: [badDef], rules: { '*': 'warn', 'small-target': 'error' } });
 const rGh = await run(ghCfg, [], { GITHUB_ACTIONS: 'true' });
 check(rGh.stdout.includes('::error title=ui-audit') && rGh.stdout.includes('[small-target]'), 'GITHUB_ACTIONS emits annotations for error findings only');
+
+// ---- zero-config: bare URL, no config file ----
+const zcDir = path.join(tmp, 'zero');
+fs.mkdirSync(zcDir, { recursive: true });
+const rZc = await run0([`${base}/`], zcDir);
+check(rZc.status === 0 && /zero-config/.test(rZc.stdout), `zero-config bare URL exits 0 (got ${rZc.status}) ${rZc.stderr.slice(0, 200)}`);
+const zcRep = JSON.parse(fs.readFileSync(path.join(zcDir, 'ui-audit-report', 'report.json'), 'utf8'));
+check(zcRep.pages.length === 1 && zcRep.pages[0].page === 'home' && zcRep.pages[0].axe.length === 0, 'zero-config audits "/" as clean home page');
+const rZcBad = await run0(['not-a-url'], zcDir);
+check(rZcBad.status === 2 && /must start with http/.test(rZcBad.stderr), 'bare non-URL rejected with exit 2');
+const rZcBoth = await run0(['http://a', '--base-url', 'http://b'], zcDir);
+check(rZcBoth.status === 2 && /url given twice/.test(rZcBoth.stderr), 'positional URL vs --base-url conflict rejected');
+const rNoFile = await run0(['--config', 'missing.json'], zcDir);
+check(rNoFile.status === 2 && /config not found/.test(rNoFile.stderr), 'explicit --config pointing at a missing file errors clearly');
+const emptyDir = path.join(tmp, 'empty');
+fs.mkdirSync(emptyDir, { recursive: true });
+const rZcNone = await run0([], emptyDir);
+check(rZcNone.status === 2 && /--init/.test(rZcNone.stderr), 'no config and no URL: exit 2 pointing at --init');
+
+// ---- --init scaffolding ----
+const initDir = path.join(tmp, 'initdir');
+fs.mkdirSync(initDir, { recursive: true });
+fs.writeFileSync(path.join(initDir, 'package.json'), JSON.stringify({ name: 'demo', scripts: { dev: 'vite --port 8123' } }));
+const rInit = await run0(['--init'], initDir);
+const initCfg = JSON.parse(fs.readFileSync(path.join(initDir, 'ui-audit.config.json'), 'utf8'));
+check(rInit.status === 0 && initCfg.baseUrl === 'http://localhost:8123', `--init detects dev port (exit ${rInit.status})`);
+check(initCfg.pages.length === 1 && initCfg.viewports.length === 2, 'scaffold has home page + desktop/mobile viewports');
+const rInit2 = await run0(['--init'], initDir);
+check(rInit2.status === 2 && /already exists/.test(rInit2.stderr), '--init refuses to overwrite an existing config');
+
+// ---- link checker: finds 404 routes, stays same-origin, default off ----
+const linksCfg = mkCfg('links', {
+  baseUrl: base, viewport: vp, goldenDir: 'l-goldens', outDir: 'l-out',
+  pages: [{ name: 'links', path: '/links.html' }], checkLinks: true,
+});
+const rLinks = await run(linksCfg);
+const dead = (readReport('l-out').pages[0].heuristics ?? []).filter((h) => h.rule === 'broken-link');
+check(rLinks.status === 1 && dead.length === 1 && dead[0].detail.includes('/dead-link.html') && /HTTP 404/.test(dead[0].detail), `checkLinks finds the dead route (got ${JSON.stringify(dead)})`);
+check(!dead.some((d) => d.detail.includes('example.com') || d.detail.includes('mailto')), 'checkLinks never fetches external or non-http links');
+const linksOffCfg = mkCfg('linksoff', {
+  baseUrl: base, viewport: vp, goldenDir: 'lo-goldens', outDir: 'lo-out',
+  pages: [{ name: 'links', path: '/links.html' }],
+});
+const rLinksOff = await run(linksOffCfg);
+check(rLinksOff.status === 0 && !readReport('lo-out').pages[0].heuristics.some((h) => h.rule === 'broken-link'), 'checkLinks default off: dead link ignored');
+
+// ---- CLS budget: shifting page fails, observer sums layout shifts ----
+const clsCfg = mkCfg('cls', {
+  baseUrl: base, viewport: vp, goldenDir: 'c-goldens', outDir: 'c-out',
+  pages: [{ name: 'shift', path: '/shift.html' }], budget: { cls: 0.0001 },
+});
+const rCls = await run(clsCfg);
+const clsPage = readReport('c-out').pages[0];
+const clsFind = (clsPage.heuristics ?? []).filter((h) => h.rule === 'perf-budget');
+// honest outcomes: engine measured a real shift, or declared cls unmeasurable for this
+// browser (some Chrome builds report no layout-shift entries); a silent zero is the bug
+const measured = clsFind.some((h) => /cls=/.test(h.detail) && !h.detail.includes('unmeasurable'));
+const declared = clsFind.some((h) => h.detail.includes('unmeasurable'));
+check(rCls.status === 1 && (measured || declared), `cls budget fails a shifting page or flags the browser (exit ${rCls.status}) ${JSON.stringify(clsFind)}`);
+check(clsPage.perf && (clsPage.perf.cls > 0 || clsPage.perf.cls === null), `CLS measured or declared unmeasurable, never a false 0 (${clsPage.perf && clsPage.perf.cls})`);
 
 server.close();
 console.log(failed === 0 ? 'SELFTEST OK' : `SELFTEST FAILED count=${failed}`);

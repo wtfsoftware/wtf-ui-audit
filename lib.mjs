@@ -13,17 +13,24 @@ const FLAG_SPEC = {
   concurrency: 'value',
   help: 'flag',
   version: 'flag',
+  init: 'flag',
 };
 
 const camel = (s) => s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 
 // Strict flag parsing: every flag is declared, unknown ones are a tool error.
+// One bare positional token is the url under audit; a second one is an error.
 // Hyphenated flags also get a camelCase alias (args['base-url'] === args.baseUrl).
 export function parseArgs(argv) {
-  const a = { update: false, 'update-baseline': false, help: false, version: false };
+  const a = { update: false, 'update-baseline': false, help: false, version: false, init: false };
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
-    if (!t.startsWith('--')) throw new Error(`unexpected argument: ${t}`);
+    if (!t.startsWith('--')) {
+      // one bare token = the site under audit: `ui-audit http://localhost:5173`
+      if (a.url !== undefined) throw new Error(`unexpected argument: ${t}`);
+      a.url = t;
+      continue;
+    }
     const name = t.slice(2);
     const spec = FLAG_SPEC[name];
     if (!spec) throw new Error(`unknown flag: --${name} (see --help)`);
@@ -37,12 +44,34 @@ export function parseArgs(argv) {
   // derive aliases from the flag spec, unconditionally: self-assign for non-hyphen keys is a no-op,
   // and this keeps the directive-free (no equivalent mutants on this line)
   for (const name of Object.keys(FLAG_SPEC)) a[camel(name)] = a[name];
+  if (a.url !== undefined && a.baseUrl !== undefined && a.url !== a.baseUrl)
+    throw new Error(`url given twice: "${a.url}" and --base-url "${a.baseUrl}"`);
   return a;
 }
 
 export const USAGE =
-  'usage: ui-audit [--config ui-audit.config.json] [--pages a,b] [--update] [--update-baseline] ' +
-  '[--serve "<start cmd>"] [--base-url <url>] [--out <dir>] [--concurrency N] [--version]';
+  'usage: ui-audit [url] [--config ui-audit.config.json] [--pages a,b] [--update] [--update-baseline] ' +
+  '[--serve "<start cmd>"] [--base-url <url>] [--out <dir>] [--concurrency N] [--init] [--version]';
+
+// --init template: port guessed from package.json scripts (explicit --port or a
+// localhost URL win, then framework defaults, then vite's 5173); everything else
+// stays at tool defaults so the config reads as little as possible.
+export function scaffoldConfig(pkg) {
+  const s = pkg?.scripts ?? {};
+  // Stryker disable next-line StringLiteral: the injected marker has no digits and no framework token, so the port regexes cannot observe it
+  const text = `${s.dev ?? ''} ${s.start ?? ''}`;
+  const port =
+    (text.match(/--port[= ](\d{2,5})/) ?? text.match(/(?:localhost|127\.0\.0\.1):(\d{4,5})/))?.[1] ??
+    (/\bnext\b/.test(text) ? '3000' : /react-scripts|\bng serve\b|\bng start\b/.test(text) ? '4200' : '5173');
+  return {
+    baseUrl: `http://localhost:${port}`,
+    viewports: [
+      { width: 1280, height: 800 },
+      { width: 375, height: 812 },
+    ],
+    pages: [{ name: 'home', path: '/' }],
+  };
+}
 
 const isInt = (n) => Number.isInteger(n);
 const fail = (msg) => {
@@ -69,6 +98,29 @@ export function compileFilters(list, what) {
       fail(`${what}: invalid regex ${JSON.stringify(p)} (${e.message})`);
     }
   });
+}
+
+// Same-origin navigable targets for the link checker: absolute http(s) URLs with
+// the hash stripped, deduped, capped at max; other schemes are never fetched.
+export function extractLinks(baseHref, hrefs, max) {
+  const out = [];
+  const seen = new Set();
+  const base = new URL(baseHref);
+  for (const h of hrefs) {
+    let u;
+    try {
+      u = new URL(h, baseHref);
+    } catch {
+      continue;
+    }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+    u.hash = '';
+    if (u.origin !== base.origin || seen.has(u.href) || u.href === base.href) continue;
+    seen.add(u.href);
+    out.push(u.href);
+    if (out.length >= max) break;
+  }
+  return out;
 }
 
 // Applies defaults + backward compat (viewport->viewports, colorScheme list,
@@ -120,10 +172,17 @@ export function normalizeConfig(raw) {
   if (cfg.budget !== undefined) {
     if (cfg.budget === null || typeof cfg.budget !== 'object') fail('budget must be an object');
     for (const [k, v] of Object.entries(cfg.budget)) {
-      if (!['lcpMs', 'ttfbMs', 'loadMs'].includes(k)) fail(`budget: unknown key "${k}" (lcpMs|ttfbMs|loadMs)`);
+      if (!['lcpMs', 'ttfbMs', 'loadMs', 'cls'].includes(k)) fail(`budget: unknown key "${k}" (lcpMs|ttfbMs|loadMs|cls)`);
       if (!(typeof v === 'number' && v >= 0)) fail(`budget.${k} must be a non-negative number`);
+      if (k === 'cls' && v > 1) fail('budget.cls must be within 0..1');
     }
   }
+
+  if (cfg.checkLinks !== undefined && typeof cfg.checkLinks !== 'boolean') fail('checkLinks must be a boolean');
+  cfg.checkLinks = cfg.checkLinks ?? false;
+  if (cfg.maxLinks !== undefined && !(isInt(cfg.maxLinks) && cfg.maxLinks >= 1 && cfg.maxLinks <= 500))
+    fail('maxLinks must be an integer 1..500');
+  cfg.maxLinks = cfg.maxLinks ?? 30;
 
   if (cfg.settleMs !== undefined && !(isInt(cfg.settleMs) && cfg.settleMs >= 0)) fail('settleMs must be a non-negative integer');
   return cfg;
@@ -252,9 +311,10 @@ export function buildHtmlReport(report) {
       const warn = (a) => a.filter((x) => x.level === 'warn').length;
       const shots = [`<a href="${encodeURIComponent(p.name)}.current.png">screenshot</a>`];
       if (p.diff.status === 'fail') shots.push(`<a href="${encodeURIComponent(p.name)}.diff.png">diff overlay</a>`);
+      if (p.errorShot) shots.push(`<a href="${encodeURIComponent(p.name)}.error.png">failure screenshot</a>`);
       return `<section class="${bad ? 'fail' : 'pass'}">
 <h2>${escapeHtml(p.name)} — ${p.status === 'error' ? 'ERROR' : bad ? 'FAIL' : 'PASS'}</h2>
-<p>url: <code>${escapeHtml(p.url)}</code> · golden: ${escapeHtml(p.diff.status)} (${(p.diff.ratio * 100).toFixed(3)}%) · new=${p.newFindings} warn=${warn(p.axe) + warn(p.heuristics) + warn(p.consoleErrors)} fixed=${p.baselineFixed}${p.perf ? ` · lcp=${p.perf.lcp}ms ttfb=${p.perf.ttfb}ms load=${p.perf.loadMs}ms` : ''}</p>
+<p>url: <code>${escapeHtml(p.url)}</code> · golden: ${escapeHtml(p.diff.status)} (${(p.diff.ratio * 100).toFixed(3)}%) · new=${p.newFindings} warn=${warn(p.axe) + warn(p.heuristics) + warn(p.consoleErrors)} fixed=${p.baselineFixed}${p.perf ? ` · lcp=${p.perf.lcp}ms ttfb=${p.perf.ttfb}ms load=${p.perf.loadMs}ms${p.perf.cls != null ? ` cls=${p.perf.cls}` : ''}` : ''}</p>
 <p>${shots.join(' · ')}</p>
 ${p.error ? `<pre>${escapeHtml(p.error)}</pre>` : ''}
 <ul>${p.axe.map((v) => findingRow('axe', v.id, `(${v.impact}${v.level === 'warn' ? ', warn' : ''}) ${v.nodes.join(' ; ')}`)).join('')}
