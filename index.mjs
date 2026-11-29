@@ -14,6 +14,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import {
   parseArgs, USAGE, normalizeConfig, variantKey, goldenName, baselineKey,
   applyBaseline, buildBaseline, resolveSeverity, buildJUnit, buildHtmlReport, ghLines,
@@ -296,6 +297,52 @@ const cfgDir = path.dirname(cfgPath);
 const outDir = path.resolve(cfgDir, args.out ?? cfg.outDir ?? 'ui-audit-report');
 const goldenDir = path.resolve(cfgDir, cfg.goldenDir ?? 'goldens');
 const baseUrl = cliUrl ?? cfg.baseUrl ?? '';
+
+// Auth: a captured storage state (cookies + localStorage) lets pages behind a login pass the gate.
+const authPath = path.resolve(cfgDir, cfg.storageState ?? '.ui-audit-auth.json');
+
+if (args.captureLogin) {
+  // open the login page (headed by default: a human logs in), wait for Enter,
+  // save the context state; audits pick it up via storageState
+  const target = /^https?:\/\//i.test(args.captureLogin) ? args.captureLogin : baseUrl && new URL(args.captureLogin, baseUrl).href;
+  if (!target) {
+    console.error('TOOL ERROR --capture-login needs a base url (config baseUrl or a full http(s) URL)');
+    process.exit(2);
+  }
+  let capBrowser = null;
+  let capCode = 0;
+  try {
+    const launched = await launchBrowser({ headless: !!args.headless });
+    capBrowser = launched.browser;
+    const ctx = await launched.browser.newContext();
+    const capPage = await ctx.newPage();
+    await capPage.goto(target, { waitUntil: 'load', timeout: 60000 });
+    console.log(`AUTH ${launched.name} open at ${ascii(target)} - log in, then press Enter here`);
+    await new Promise((ok) => {
+      const rl = createInterface({ input: process.stdin });
+      rl.once('line', ok);
+      rl.once('close', ok);
+    });
+    fs.mkdirSync(path.dirname(authPath), { recursive: true });
+    await ctx.storageState({ path: authPath });
+    console.log(`AUTH saved ${ascii(authPath)}${cfg.storageState ? '' : ' - set "storageState" in the config to use it'}`);
+  } catch (e) {
+    console.error(`TOOL ERROR ${ascii(e && e.message ? e.message : e)}`);
+    capCode = 2;
+  } finally {
+    if (capBrowser) await capBrowser.close().catch(() => {});
+  }
+  process.exit(capCode);
+}
+
+// Explicit config storageState is mandatory; the default file name is used only
+// when it exists, so anonymous audits stay untouched.
+if (cfg.storageState && !fs.existsSync(authPath)) {
+  console.error(`TOOL ERROR storageState file not found: ${ascii(authPath)} - create it with "ui-audit --capture-login /login"`);
+  process.exit(2);
+}
+const authFile = fs.existsSync(authPath) ? authPath : null;
+
 const only = args.pages ? new Set(String(args.pages).split(',')) : null;
 const pages = (cfg.pages ?? []).filter((p) => !only || only.has(p.name));
 if (pages.length === 0) {
@@ -352,6 +399,7 @@ async function runVariant(v) {
       deviceScaleFactor: cfg.deviceScaleFactor ?? 1,
       locale: cfg.locale ?? 'en-US',
       timezoneId: 'UTC',
+      ...(authFile ? { storageState: authFile } : {}),
     });
     try {
       await context.addInitScript(() => {
@@ -479,7 +527,9 @@ async function runVariant(v) {
       }
       entry.heuristics.push(...heur.map((x) => ({ ...x, level: sev(x.rule) })));
 
-      const shot = await page.screenshot({ type: 'png' });
+      // animations:'disabled' also finishes Web Animations API runs, which the
+      // addStyleTag CSS above cannot reach (proved red: WAAPI box drifted the golden).
+      const shot = await page.screenshot({ type: 'png', animations: 'disabled', caret: 'hide' });
       fs.writeFileSync(path.join(outDir, `${v.key}.current.png`), shot);
       const rects = [];
       for (const sel of v.page.ignore ?? []) for (const loc of await page.locator(sel).all()) rects.push(await loc.boundingBox());
@@ -567,9 +617,9 @@ async function runVariant(v) {
 // Auto-detect a browser so a fresh machine works out of the box: installed Chrome ->
 // installed Edge -> the playwright-core chromium (`npx playwright-core install chromium`).
 // An explicit channel/executablePath skips the chain and fails loud if wrong.
-async function launchBrowser() {
+async function launchBrowser({ headless = true } = {}) {
   const opts = {
-    headless: true,
+    headless,
     // deterministic rendering across machines: fixed color profile, grayscale AA,
     // stable fonts, no overlay compositing surprises
     args: cfg.launchArgs ?? ['--force-color-profile=srgb', '--disable-lcd-text', '--hide-scrollbars', '--font-render-hinting=none'],
@@ -601,6 +651,7 @@ try {
   const launched = await launchBrowser();
   browser = launched.browser;
   console.log(`BROWSER ${launched.name}`);
+  if (authFile) console.log(`AUTH ${ascii(path.relative(process.cwd(), authFile) || authFile)}`);
   const variants = buildVariants(pages, cfg);
   const conc = args.concurrency !== undefined ? Number(args.concurrency) : cfg.concurrency;
   if (!Number.isInteger(conc) || conc < 1 || conc > 8) {

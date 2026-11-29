@@ -206,6 +206,9 @@ describe('normalizeConfig full branch coverage', () => {
     expect(() => normalizeConfig({ ...base(), maxLinks: 0 })).toThrow(/^config: maxLinks must be an integer 1\.\.500$/);
     expect(() => normalizeConfig({ ...base(), maxLinks: 501 })).toThrow(/maxLinks/);
     expect(() => normalizeConfig({ ...base(), maxLinks: 2.5 })).toThrow(/maxLinks/);
+    expect(() => normalizeConfig({ ...base(), storageState: 42 })).toThrow(/storageState must be a non-empty path string/);
+    expect(() => normalizeConfig({ ...base(), storageState: '  ' })).toThrow(/storageState must be a non-empty path string/);
+    expect(normalizeConfig({ ...base(), storageState: 'auth-state.json' }).storageState).toBe('auth-state.json');
     expect(() => normalizeConfig({ ...base(), settleMs: -1 })).toThrow(/settleMs/);
   });
 });
@@ -295,15 +298,16 @@ describe('reports second layer', () => {
 describe('mutant killers: args and usage', () => {
   it('exercises every declared flag by name (kills FLAG_SPEC string mutants)', () => {
     const a = parseArgs(['--config', 'c', '--pages', 'a,b', '--update', '--update-baseline',
-      '--serve', 'npm run dev', '--base-url', 'http://h', '--out', 'o', '--concurrency', '2', '--help', '--version', '--init']);
-    expect([a.config, a.pages, a.serve, a.baseUrl, a.out, a.concurrency]).toEqual(['c', 'a,b', 'npm run dev', 'http://h', 'o', '2']);
-    expect([a.update, a.updateBaseline, a.help, a.version, a.init]).toEqual([true, true, true, true, true]);
+      '--serve', 'npm run dev', '--base-url', 'http://h', '--out', 'o', '--concurrency', '2', '--help', '--version', '--init',
+      '--capture-login', '/login', '--headless']);
+    expect([a.config, a.pages, a.serve, a.baseUrl, a.out, a.concurrency, a.captureLogin]).toEqual(['c', 'a,b', 'npm run dev', 'http://h', 'o', '2', '/login']);
+    expect([a.update, a.updateBaseline, a.help, a.version, a.init, a.headless]).toEqual([true, true, true, true, true, true]);
   });
   it('defaults every boolean flag to false', () => {
     expect(parseArgs([])).toEqual({ update: false, 'update-baseline': false, help: false, version: false, init: false, updateBaseline: false });
   });
   it('USAGE text lists every flag', () => {
-    for (const f of ['usage: ui-audit', '[url]', '--config', '--pages', '--update-baseline', '--serve', '--base-url', '--out', '--concurrency', '--init', '--version']) {
+    for (const f of ['usage: ui-audit', '[url]', '--config', '--pages', '--update-baseline', '--serve', '--base-url', '--out', '--concurrency', '--init', '--capture-login', '--headless', '--version']) {
       expect(USAGE).toContain(f);
     }
   });

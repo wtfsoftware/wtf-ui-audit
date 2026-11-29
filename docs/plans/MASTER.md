@@ -48,11 +48,15 @@
 | selftest | Red-proof битой страницы зависел от DNS (`//nonexistent.invalid`) — локальный security-ПО перехватывает DNS и отдаёт блок-страницы с HTTP-статусами (на этой машине: то 30s таймаут, то 401) | done: закрытый loopback-порт (`http://127.0.0.1:9/`) — детерминированный ERR_CONNECTION_REFUSED офлайн |
 | CLS canary | Chrome 158 stable/Windows не доставляет layout-shift записи ни одному observ’еру (проверено 7 probe-скриптами); плюс сдвиг до первой отрисовки — не сдвиг (нет предыдущего кадра) | done: сбор по-записный (`__uaShifts`), форсированный canary-сдвиг будит flush; молчащий движок → `cls:null` + finding `unmeasurable`, никогда ложный 0; fixture-сдвиг на 400ms (после paint) |
 | изоляция вариантов | Гипотеза «нужна изоляция context при --concurrency» | verified no-op: каждый вариант уже получает свой `browser.newContext` (задокументировано в SKILL.md) |
+| auth «за логином» | Страницы за логином нельзя было ауди-ить — нечем было подставить сессию | done 0.4.0: config `storageState` + `--capture-login` (headed вход по Enter, `--headless` для скрипта); отсутствующий путь → exit 2; дефолт-имя подхватывается только если есть |
+| golden-детерминизм | Анимации двигали golden между прогонами: `addStyleTag{animation:none}` не гасит Web Animations API (`element.animate`) | done 0.4.0: в `page.screenshot` добавлены `animations:'disabled'`, `caret:'hide'`; red-proof — fixture с WAAPI-боксом дрейфовал 0.067%, после — 0 |
+| shell-ловушка | `cmd /c "... & echo %ERRORLEVEL%"` раскрывает `%ERRORLEVEL%` на парсинге — маркер выхода врал (0 при реальном fail); маскировал красный selftest | done: `cmd /v:on /c "... & echo X=!ERRORLEVEL!"` (отложенное раскрытие); проверено — честный 0/1 |
 
 ## Что уже есть (не дублировать)
 
 axe WCAG; bad-status; page-overflow-x / clipped-text (обе оси) / tiny-font /
 small-target / target-spacing / focus-invisible / text-overlap (opt-in);
-console+net с severity и фильтрами; perf-бюджеты; матрица вариантов; golden-diff с
-ignore и OS-ключом; baseline-ratchet; html/junit/gh-репорты; строгий CLI;
-unit-тесты (67) + мут-гейт Stryker (100%) + e2e selftest с red-proof.
+console+net с severity и фильтрами; perf-бюджеты (lcp/ttfb/load/cls); матрица
+вариантов; golden-diff с ignore и OS-ключом; auth через `storageState` +
+`--capture-login`; baseline-ratchet; html/junit/gh-репорты; строгий CLI;
+unit-тесты (78) + мут-гейт Stryker (100%) + e2e selftest с red-proof.

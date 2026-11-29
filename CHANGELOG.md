@@ -5,6 +5,20 @@ Tool version is stamped into every `report.json` as `toolVersion` and printed by
 directory updates all of them at once; check what a given report was produced
 with via its `toolVersion`.
 
+## 0.4.0 - 2026-11-29
+
+Pages behind a login, and animated pages that diff deterministically:
+
+- Auth: `storageState` config (cookies + localStorage applied to every audited
+  context) and `--capture-login <url|path>` — opens a visible browser to log in
+  by hand, saves the state on Enter; `--headless` for scripted capture. A
+  configured path that does not exist is a tool error (exit 2); the default
+  `.ui-audit-auth.json` is used only when present, so anonymous audits are
+  unaffected.
+- Golden screenshots disable CSS *and* Web Animations API animations and hide the
+  caret, so animated pages diff 0 run to run (the previous `addStyleTag` could not
+  reach `element.animate()` runs — proved red, drift 0.067%).
+
 ## 0.3.0 - 2026-11-29
 
 Public-tool onboarding ("downloaded - it works") plus engine depth:

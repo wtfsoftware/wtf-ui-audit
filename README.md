@@ -43,6 +43,7 @@ npm yet (name/account pending) — clone or `npx github:wtfsoftware/ui-audit`.
   "budget": { "lcpMs": 2500, "ttfbMs": 800, "cls": 0.1 },
   "checkLinks": false,
   "maxLinks": 30,
+  "storageState": ".ui-audit-auth.json",
   "diff": { "maxDiffRatio": 0.002, "pixelThreshold": 0.1 },
   "ignoreConsole": ["some-third-party-widget\\.com"],
   "ignoreRequests": ["^https://fonts\\.g"],
@@ -86,6 +87,12 @@ npm yet (name/account pending) — clone or `npx github:wtfsoftware/ui-audit`.
   server answers 200 for everything, so the check pays off on static exports and
   SSR/multi-page routes. Never fetches off-origin or non-http links, so it is safe
   offline.
+- `storageState` — path (relative to the config) to a Playwright storage state
+  (cookies + localStorage) applied to every audited context, so pages behind a
+  login pass the gate. Create it with `--capture-login`; a configured path that
+  does not exist is a tool error (exit 2). The default name `.ui-audit-auth.json`
+  is picked up automatically only when present, so anonymous audits are unaffected.
+  Add it to `.gitignore` - it holds your session, not source.
 
 ## Browser
 
@@ -108,10 +115,18 @@ node ../ui-audit/index.mjs --serve "npx vite preview --port 4173"
 node ../ui-audit/index.mjs --base-url http://h     # overrides config baseUrl
 node ../ui-audit/index.mjs --out dir --concurrency 4
 node ../ui-audit/index.mjs --version               # print tool version
+node ../ui-audit/index.mjs --capture-login /login   # log in once, save storage state
 ```
 
 A single bare argument is the URL under audit (same as `--base-url`; giving both
 with different values is an error).
+
+`--capture-login <url|path>` opens the page in a **visible** browser so you can log
+in by hand, then saves the resulting cookies/localStorage to the config's
+`storageState` file (default `.ui-audit-auth.json`) when you press Enter in the
+terminal. Audits then run authenticated. `--headless` runs the capture without a
+window (for scripted logins); a `path` is resolved against `baseUrl`, or pass a full
+`http(s)` URL.
 
 Unknown flags are a tool error (exit 2), never silently swallowed.
 
@@ -147,8 +162,9 @@ hit-testing); console/page errors and failed requests (severity via `rules.net`)
 
 Deterministic launch args (`--force-color-profile=srgb`, `--disable-lcd-text`,
 `--hide-scrollbars`, `--font-render-hinting=none`, fixed `deviceScaleFactor`) keep
-pixel diffs stable. A page error isolates to that page (`status:"error"` in the
-report); the run continues.
+pixel diffs stable. Screenshots disable CSS **and** Web Animations API animations and
+hide the caret, so an animated page still diffs 0 run to run. A page error isolates to
+that page (`status:"error"` in the report); the run continues.
 
 Golden files are keyed by variant and OS — font rendering differs per platform, so
 Windows and Linux do not fight over one file:

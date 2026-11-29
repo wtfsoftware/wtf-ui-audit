@@ -64,6 +64,22 @@ const run0 = (argv, cwd) =>
     c.stderr.on('data', (d) => (stderr += d));
     c.on('close', (status) => res({ status, stdout, stderr }));
   });
+// interactive run for --capture-login: answers the Enter prompt from the pipe
+const runAnswer = (cfgPath, extra = []) =>
+  new Promise((res) => {
+    const c = spawn(process.execPath, [path.join(here, 'index.mjs'), '--config', cfgPath, ...extra], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env },
+    });
+    let stdout = '';
+    let stderr = '';
+    c.stdout.on('data', (d) => {
+      stdout += d;
+      if (stdout.includes('press Enter')) c.stdin.write('\n');
+    });
+    c.stderr.on('data', (d) => (stderr += d));
+    c.on('close', (status) => res({ status, stdout, stderr }));
+  });
 
 let failed = 0;
 const check = (ok, what) => {
@@ -107,6 +123,16 @@ const rep2 = readReport('main-out');
 const good2 = rep2.pages.find((p) => p.name === 'good@800x600-light');
 check(r2.status === 1, 'run2 still exits 1 (bad page)');
 check(good2.diff.status === 'ok' && good2.diff.ratio === 0, `good diff deterministic 0 (got ${good2.diff.status}:${good2.diff.ratio})`);
+
+// ---- determinism with live animations (CSS + Web Animations API + caret) ----
+const animCfg = mkCfg('anim', {
+  baseUrl: base, viewport: vp, goldenDir: 'anim-goldens', outDir: 'anim-out',
+  pages: [{ name: 'anim', path: '/anim.html' }],
+});
+await run(animCfg);
+const rAnim2 = await run(animCfg);
+const anim2 = readReport('anim-out').pages[0];
+check(anim2.diff.status === 'ok' && anim2.diff.ratio === 0, `animated page diff deterministic 0 (got ${anim2.diff.status}:${anim2.diff.ratio})`);
 
 // ---- legacy flags ----
 const r3 = await run(mainCfg, ['--pages', 'good', '--update']);
@@ -309,6 +335,34 @@ const measured = clsFind.some((h) => /cls=/.test(h.detail) && !h.detail.includes
 const declared = clsFind.some((h) => h.detail.includes('unmeasurable'));
 check(rCls.status === 1 && (measured || declared), `cls budget fails a shifting page or flags the browser (exit ${rCls.status}) ${JSON.stringify(clsFind)}`);
 check(clsPage.perf && (clsPage.perf.cls > 0 || clsPage.perf.cls === null), `CLS measured or declared unmeasurable, never a false 0 (${clsPage.perf && clsPage.perf.cls})`);
+
+// ---- auth: --capture-login stores the state, audits apply it, missing file fails loud ----
+const STATE = path.join(tmp, 'auth-state.json');
+const authCfg = mkCfg('auth', {
+  baseUrl: base, viewport: vp, storageState: STATE, goldenDir: 'a-goldens', outDir: 'a-out',
+  pages: [{ name: 'auth', path: '/auth.html' }],
+});
+const anonCfg = mkCfg('anon', {
+  baseUrl: base, viewport: vp, goldenDir: 'an-goldens', outDir: 'an-out',
+  pages: [{ name: 'auth', path: '/auth.html' }],
+});
+const rAnon = await run(anonCfg);
+const anonPage = readReport('an-out').pages[0];
+check((anonPage.consoleErrors ?? []).some((c) => c.message.includes('UA-STATE:none')), `without state the page sees no token (${JSON.stringify(anonPage.consoleErrors)})`);
+check(rAnon.stdout.includes('BROWSER') && !rAnon.stdout.includes('AUTH '), 'anonymous run prints no AUTH line');
+const rCap = await runAnswer(authCfg, ['--capture-login', '/login.html', '--headless']);
+check(rCap.status === 0 && fs.existsSync(STATE), `--capture-login saves the storage state (exit ${rCap.status}) ${rCap.stderr.slice(0, 150)}`);
+check(fs.existsSync(STATE) && fs.readFileSync(STATE, 'utf8').includes('ua-token'), 'captured state carries the login token');
+const rAuth = await run(authCfg);
+const authPage = readReport('a-out').pages[0];
+check((authPage.consoleErrors ?? []).some((c) => c.message.includes('UA-STATE:secret')), 'audit runs authenticated with the captured state');
+check(rAuth.stdout.includes('AUTH '), 'authenticated run reports AUTH state in use');
+const missCfg = mkCfg('auth-miss', {
+  baseUrl: base, viewport: vp, storageState: path.join(tmp, 'no-such-state.json'),
+  goldenDir: 'am-goldens', outDir: 'am-out', pages: [{ name: 'auth', path: '/auth.html' }],
+});
+const rMiss = await run(missCfg);
+check(rMiss.status === 2 && rMiss.stderr.includes('storageState file not found'), `missing storageState is a tool error (exit ${rMiss.status})`);
 
 server.close();
 console.log(failed === 0 ? 'SELFTEST OK' : `SELFTEST FAILED count=${failed}`);

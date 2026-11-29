@@ -14,6 +14,8 @@ const FLAG_SPEC = {
   help: 'flag',
   version: 'flag',
   init: 'flag',
+  'capture-login': 'value',
+  headless: 'flag',
 };
 
 const camel = (s) => s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -51,7 +53,8 @@ export function parseArgs(argv) {
 
 export const USAGE =
   'usage: ui-audit [url] [--config ui-audit.config.json] [--pages a,b] [--update] [--update-baseline] ' +
-  '[--serve "<start cmd>"] [--base-url <url>] [--out <dir>] [--concurrency N] [--init] [--version]';
+  '[--serve "<start cmd>"] [--base-url <url>] [--out <dir>] [--concurrency N] [--init] ' +
+  '[--capture-login <url|path>] [--headless] [--version]';
 
 // --init template: port guessed from package.json scripts (explicit --port or a
 // localhost URL win, then framework defaults, then vite's 5173); everything else
@@ -183,6 +186,9 @@ export function normalizeConfig(raw) {
   if (cfg.maxLinks !== undefined && !(isInt(cfg.maxLinks) && cfg.maxLinks >= 1 && cfg.maxLinks <= 500))
     fail('maxLinks must be an integer 1..500');
   cfg.maxLinks = cfg.maxLinks ?? 30;
+
+  if (cfg.storageState !== undefined && !(typeof cfg.storageState === 'string' && cfg.storageState.trim()))
+    fail('storageState must be a non-empty path string (captured with --capture-login)');
 
   if (cfg.settleMs !== undefined && !(isInt(cfg.settleMs) && cfg.settleMs >= 0)) fail('settleMs must be a non-negative integer');
   return cfg;

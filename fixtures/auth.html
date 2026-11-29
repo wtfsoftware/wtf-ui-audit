@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>auth fixture</title>
+    <style>
+      body { font-family: Arial, sans-serif; margin: 0; background: #fff; color: #111; }
+      main { padding: 24px; max-width: 720px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Auth area</h1>
+      <p>The token marker below proves whether the captured storage state was applied.</p>
+    </main>
+    <script>
+      // console.error is a net finding, so report.json carries the state through to assertions
+      console.error('UA-STATE:' + (localStorage.getItem('ua-token') || 'none'));
+    </script>
+  </body>
+</html>

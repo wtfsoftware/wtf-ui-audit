@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>anim fixture</title>
+    <style>
+      body { font-family: Arial, sans-serif; margin: 0; background: #fff; color: #111; }
+      main { padding: 24px; max-width: 720px; }
+      @keyframes slide { from { transform: translateX(0); } to { transform: translateX(200px); } }
+      .css-anim { width: 40px; height: 40px; background: #006644; animation: slide 0.9s linear infinite alternate; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Animated page</h1>
+      <p>Proves golden screenshots are deterministic despite running animations.</p>
+      <div class="css-anim"></div>
+      <div id="wa" style="width:40px;height:40px;background:#cc0000;margin-top:8px"></div>
+      <label for="c" style="display:block;margin-top:8px">Caret</label>
+      <input id="c" style="font-size:16px" value="caret" />
+    </main>
+    <script>
+      // Web Animations API: CSS animation:none does not stop this one
+      document.getElementById('wa').animate(
+        [{ transform: 'translateX(0)' }, { transform: 'translateX(220px)' }],
+        { duration: 700, iterations: Infinity, direction: 'alternate', easing: 'linear' }
+      );
+      document.querySelector('input').focus();
+    </script>
+  </body>
+</html>
