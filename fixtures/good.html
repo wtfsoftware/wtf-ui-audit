@@ -16,6 +16,10 @@
       <p>Readable text with good contrast and comfortable size.</p>
       <label for="n">Name</label>
       <input id="n" type="text" />
+      <!-- sr-only pattern: 1px clipped label must not read as clipped-text/tiny-font -->
+      <style>.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}</style>
+      <label class="sr-only" for="s">Volume</label>
+      <input id="s" type="range" />
       <button type="button">Save</button>
     </main>
   </body>

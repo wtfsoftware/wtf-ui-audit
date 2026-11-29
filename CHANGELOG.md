@@ -1,0 +1,43 @@
+# Changelog
+
+Tool version is stamped into every `report.json` as `toolVersion` and printed by
+`--version`. Connected projects run a shared checkout: `git pull` in the tool
+directory updates all of them at once; check what a given report was produced
+with via its `toolVersion`.
+
+## 0.2.0 - 2026-11-29
+
+- Strict CLI: documented `--base-url` actually honored (was silently ignored),
+  unknown flags are a tool error (exit 2) instead of being swallowed;
+  `--version` added.
+- Per-page error isolation: an exception on one page no longer aborts the run;
+  the page is recorded with `status:"error"` and the run continues.
+- `bad-status` finding: HTTP responses >= 400 are reported (previously a 404
+  could only surface incidentally via a Chromium console message).
+- Duplicate `pages[].name` rejected (goldens collided silently).
+- Severity map `rules: {id|"*": "off"|"warn"|"error"}` (legacy `ignoreRules`
+  still works); warn findings are reported but exit 0.
+- Baseline ratchet: `--update-baseline` pins current per-rule counts, the gate
+  fails only above them, disappeared findings are reported as `fixed`.
+- Variant matrix page x viewports x colorScheme x reducedMotion; golden files
+  re-keyed `<name>@<W>x<H>-<scheme>[+rm].<os>.png` (Windows/Linux coexist).
+- Deterministic launch args (srgb color profile, no LCD text, hidden
+  scrollbars, fixed deviceScaleFactor) for stable pixel diffs.
+- Actions DSL: `wait/click/clickText/fill/press/waitFor/scroll/check/uncheck/hover`
+  with strict unknown-key validation.
+- New heuristics: `target-spacing` (WCAG 2.2 SC 2.5.8), `focus-invisible`,
+  `text-overlap` (opt-in `checkOverlap`), vertical `clipped-text`.
+- Perf budgets (`budget: {lcpMs, ttfbMs, loadMs}`).
+- `ignoreConsole` / `ignoreRequests` regex filters with config-time validation.
+- Reports: `report.html` (self-contained, screenshots + diff overlay),
+  `report.junit.xml`, `::error` annotations under `GITHUB_ACTIONS` (cap 50).
+- `--concurrency N` (1..8) with per-variant isolation.
+- `report.json` records `toolVersion`.
+- Dev: pure logic extracted to `lib.mjs` with unit tests and a Stryker
+  mutation gate (100%).
+
+## 0.1.0
+
+- Initial release: axe-core WCAG 2.2 AA, layout heuristics (overflow, clipped
+  text, tiny fonts, small tap targets), golden-screenshot diff, console/net
+  errors, `--serve`, `--pages`, `--update`.

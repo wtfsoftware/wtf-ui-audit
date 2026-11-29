@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // ui-audit — headless UI quality gate: axe-core WCAG, layout heuristics,
-// golden-screenshot diff. Point it at any local web UI (SPA behind nav clicks,
+// golden-screenshot diff, HTTP-status/perf checks, severity levels and a
+// baseline ratchet. Point it at any local web UI (SPA behind nav clicks,
 // static files via file://, or a command it starts itself with --serve).
 // Exit codes: 0 clean, 1 findings, 2 tool error. Console output is ASCII-only;
-// full detail (with original text) lands in <outDir>/report.json.
+// full detail (with original text) lands in <outDir>/report.json, plus
+// report.html and report.junit.xml for humans and CI.
 import { chromium } from 'playwright-core';
 import pixelmatch from 'pixelmatch';
 import { PNG } from 'pngjs';
@@ -12,24 +14,15 @@ import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  parseArgs, USAGE, normalizeConfig, variantKey, goldenName, baselineKey,
+  applyBaseline, buildBaseline, resolveSeverity, buildJUnit, buildHtmlReport, ghLines,
+} from './lib.mjs';
 
 const require = createRequire(import.meta.url);
 const AXE_PATH = require.resolve('axe-core/axe.min.js');
+const VERSION = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
 const ascii = (s) => String(s ?? '').replace(/[^\x20-\x7e]+/g, ' ').slice(0, 100);
-
-function parseArgs(argv) {
-  const a = { update: false };
-  for (let i = 0; i < argv.length; i++) {
-    const t = argv[i];
-    if (t === '--update') a.update = true;
-    else if (t === '--help' || t === '-h') {
-      console.log('usage: ui-audit [--config ui-audit.config.json] [--pages a,b] [--update] [--serve "<start cmd>"] [--base-url <url>] [--out <dir>]');
-      process.exit(0);
-    } else if (t.startsWith('--')) a[t.slice(2)] = argv[++i];
-    else throw new Error(`unexpected argument: ${t}`);
-  }
-  return a;
-}
 
 async function waitForUrl(url, child, budgetMs = 30000) {
   const t0 = Date.now();
@@ -53,7 +46,7 @@ function killTree(child) {
 }
 
 // Runs in the page: pure-DOM layout heuristics axe cannot see.
-function collectHeuristics({ minTapSize, minFontSize }) {
+function collectHeuristics({ minTapSize, minFontSize, checkOverlap, checkFocus }) {
   const vis = (el) => {
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return false;
@@ -80,33 +73,101 @@ function collectHeuristics({ minTapSize, minFontSize }) {
     }
     out.push({ rule: 'page-overflow-x', selector: 'body', text: '', detail: `scrollWidth=${de.scrollWidth} viewport=${window.innerWidth} offenders=${offenders.join(',')}` });
   }
-  const visuallyHidden = (el) => {
-    const cs = getComputedStyle(el);
-    // sr-only-паттерн: элемент намеренно схлопнут в 1px — шрифт и клиппинг не проверяем
-    return cs.clipPath !== 'none' && cs.clipPath !== '' || /inset\(50%\)|rect\(0(px)? 0(px)? 0(px)? 0(px)?\)/.test(cs.clip);
-  };
   for (const el of document.querySelectorAll('body *')) {
-    if (el.closest('svg') || !vis(el) || visuallyHidden(el)) continue;
+    if (el.closest('svg') || !vis(el)) continue;
     const cs = getComputedStyle(el);
+    // sr-only-паттерн: элемент намеренно схлопнут в 1px clip-объектом -
+    // крошечный шрифт и "обрезка" здесь не дефект, а доступное имя на экране-оболочке
+    const visuallyHidden = (cs.clipPath !== 'none' && cs.clipPath !== '') ||
+      /inset\(50%\)/.test(cs.clip) || /^rect\(0(px)?[ ,]+0(px)?[ ,]+0(px)?[ ,]+0(px)?\)$/.test(cs.clip.replace(/\s+/g, ' '));
+    if (visuallyHidden) continue;
     const ownText = Array.from(el.childNodes).some((n) => n.nodeType === 3 && n.textContent.trim());
     if (!ownText) continue;
     if (parseFloat(cs.fontSize) < minFontSize) {
       out.push({ rule: 'tiny-font', selector: css(el), text: txt(el), detail: `font-size=${cs.fontSize}` });
     }
+    // Only hidden/clip actually hides text; auto/scroll are intentional scroll containers.
     const t = el.tagName;
-    if (t !== 'SELECT' && t !== 'TEXTAREA' && t !== 'INPUT' && cs.overflowX !== 'visible' && cs.textOverflow !== 'ellipsis' && el.scrollWidth > el.clientWidth + 1) {
-      out.push({ rule: 'clipped-text', selector: css(el), text: txt(el), detail: `scrollWidth=${el.scrollWidth} clientWidth=${el.clientWidth}` });
+    const interactive = t === 'SELECT' || t === 'TEXTAREA' || t === 'INPUT';
+    if (!interactive) {
+      if ((cs.overflowX === 'hidden' || cs.overflowX === 'clip') && cs.textOverflow !== 'ellipsis' && el.scrollWidth > el.clientWidth + 1) {
+        out.push({ rule: 'clipped-text', selector: css(el), text: txt(el), detail: `axis=x scrollWidth=${el.scrollWidth} clientWidth=${el.clientWidth}` });
+      }
+      if ((cs.overflowY === 'hidden' || cs.overflowY === 'clip') && el.scrollHeight > el.clientHeight + 1) {
+        out.push({ rule: 'clipped-text', selector: css(el), text: txt(el), detail: `axis=y scrollHeight=${el.scrollHeight} clientHeight=${el.clientHeight}` });
+      }
+    }
+    // WCAG 2.1 SC 1.4.4-ish overlap: hit-test the text center, flag when the
+    // topmost element there is neither the text nor related to it.
+    if (checkOverlap) {
+      const r = el.getBoundingClientRect();
+      if (r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth) {
+        const stack = document.elementsFromPoint(Math.min(r.x + r.width / 2, window.innerWidth - 1), Math.min(r.y + r.height / 2, window.innerHeight - 1));
+        const top = stack[0];
+        if (top && top !== el && !el.contains(top) && !top.contains(el)) {
+          out.push({ rule: 'text-overlap', selector: css(el), text: txt(el), detail: `covered by ${css(top)}` });
+        }
+      }
     }
   }
+  const targetSel = 'a[href],button,input,select,textarea,summary,[role="button"],[role="link"],[role="checkbox"],[role="tab"],[tabindex]:not([tabindex="-1"])';
   if (minTapSize > 0) {
-    const sel = 'a[href],button,input,select,textarea,summary,[role="button"],[role="link"],[role="checkbox"],[role="tab"],[tabindex]:not([tabindex="-1"])';
-    for (const el of document.querySelectorAll(sel)) {
+    const targets = [];
+    for (const el of document.querySelectorAll(targetSel)) {
       if (el.disabled || !vis(el)) continue;
       if (el.tagName === 'INPUT' && el.type === 'hidden') continue;
       if (el.tagName === 'A' && getComputedStyle(el).display === 'inline') continue; // WCAG 2.2 inline exception
       const r = el.getBoundingClientRect();
+      targets.push({ el, r });
       if (r.width < minTapSize || r.height < minTapSize) {
         out.push({ rule: 'small-target', selector: css(el), text: txt(el), detail: `${Math.round(r.width)}x${Math.round(r.height)}` });
+      }
+    }
+    // WCAG 2.2 SC 2.5.8 minimum pointer spacing: a target smaller than the
+    // threshold needs a centered minTapSize box free of other targets.
+    for (const { el, r } of targets) {
+      if (r.width >= minTapSize && r.height >= minTapSize) continue;
+      const cx = r.x + r.width / 2;
+      const cy = r.y + r.height / 2;
+      const half = minTapSize / 2;
+      for (const o of targets) {
+        if (o.el === el || el.contains(o.el) || o.el.contains(el)) continue;
+        const near = cx + half > o.r.x && o.r.x + o.r.width > cx - half && cy + half > o.r.y && o.r.y + o.r.height > cy - half;
+        if (near) {
+          out.push({ rule: 'target-spacing', selector: css(el), text: txt(el), detail: `${Math.round(r.width)}x${Math.round(r.height)} spacing box hits ${css(o.el)}` });
+          break;
+        }
+      }
+    }
+  }
+  // Focus visibility: only flagged when the browser itself says the ring is
+  // visible-focus (after a Tab press) and the style removed it with no
+  // outline/box-shadow replacement — conservative to avoid false positives
+  // on background-color focus indicators.
+  if (checkFocus) {
+    const prev = document.activeElement;
+    let n = 0;
+    for (const el of document.querySelectorAll(targetSel)) {
+      if (n++ >= 150) break;
+      if (el.disabled || el.closest('svg') || !vis(el)) continue;
+      try {
+        el.focus({ preventScroll: true });
+      } catch {
+        continue;
+      }
+      if (!el.matches(':focus-visible')) continue;
+      const cs = getComputedStyle(el);
+      const ring = cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0;
+      const shadow = cs.boxShadow && cs.boxShadow !== 'none';
+      if (!ring && !shadow) {
+        out.push({ rule: 'focus-invisible', selector: css(el), text: txt(el), detail: ':focus-visible with outline:none and no replacement' });
+      }
+    }
+    if (prev && prev.focus) {
+      try {
+        prev.focus({ preventScroll: true });
+      } catch {
+        /* page may refuse; nothing to restore visually */
       }
     }
   }
@@ -129,13 +190,75 @@ function paintRects(png, rects) {
   }
 }
 
-const args = parseArgs(process.argv.slice(2));
+async function runActions(page, actions) {
+  for (const a of actions) {
+    if ('wait' in a) await page.waitForTimeout(a.wait);
+    else if ('clickText' in a) await page.getByText(a.clickText, { exact: true }).first().click();
+    else if ('click' in a) await page.locator(a.click).first().click();
+    else if ('fill' in a) await page.locator(a.fill).first().fill(a.text);
+    else if ('press' in a) await page.keyboard.press(a.press);
+    else if ('waitFor' in a) await page.locator(a.waitFor).first().waitFor({ state: a.state ?? 'visible' });
+    else if ('scroll' in a) await page.locator(a.scroll).first().scrollIntoViewIfNeeded();
+    else if ('check' in a) await page.locator(a.check).first().check();
+    else if ('uncheck' in a) await page.locator(a.uncheck).first().uncheck();
+    else if ('hover' in a) await page.locator(a.hover).first().hover();
+    else throw new Error(`unknown action ${JSON.stringify(a)}`);
+  }
+}
+
+// page x viewport x colorScheme x reducedMotion
+function buildVariants(pages, cfg) {
+  const variants = [];
+  for (const p of pages) {
+    for (const vp of p.viewports ?? cfg.viewports) {
+      const scheme = p.colorScheme ?? cfg.colorScheme ?? 'light';
+      const rm = p.reducedMotion ?? cfg.reducedMotion ?? false;
+      variants.push({ page: p, vp, scheme, rm, key: variantKey(p.name, vp, scheme, rm) });
+    }
+  }
+  return variants;
+}
+
+// Simple async pool; items are independent page variants.
+async function pool(items, n, worker) {
+  let i = 0;
+  const runners = Array.from({ length: Math.min(n, items.length) }, async () => {
+    while (i < items.length) {
+      const idx = i++;
+      await worker(items[idx]);
+    }
+  });
+  await Promise.all(runners);
+}
+
+let args;
+try {
+  args = parseArgs(process.argv.slice(2));
+  if (args.version) {
+    console.log(`ui-audit ${VERSION}`);
+    process.exit(0);
+  }
+  if (args.help) {
+    console.log(USAGE);
+    process.exit(0);
+  }
+} catch (e) {
+  console.error(`TOOL ERROR ${e.message} (see --help)`);
+  process.exit(2);
+}
+
 const cfgPath = path.resolve(args.config ?? 'ui-audit.config.json');
 if (!fs.existsSync(cfgPath)) {
   console.error(`TOOL ERROR config not found: ${cfgPath}`);
   process.exit(2);
 }
-const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+let cfg;
+try {
+  cfg = normalizeConfig(JSON.parse(fs.readFileSync(cfgPath, 'utf8')));
+} catch (e) {
+  console.error(`TOOL ERROR ${ascii(e.message)}`);
+  process.exit(2);
+}
 const cfgDir = path.dirname(cfgPath);
 const outDir = path.resolve(cfgDir, args.out ?? cfg.outDir ?? 'ui-audit-report');
 const goldenDir = path.resolve(cfgDir, cfg.goldenDir ?? 'goldens');
@@ -146,87 +269,223 @@ if (pages.length === 0) {
   console.error('TOOL ERROR no pages selected (check --pages / config pages[])');
   process.exit(2);
 }
+const baselinePath = path.resolve(cfgDir, cfg.baseline ?? 'ui-audit.baseline.json');
+let baselineEntries = null;
+if (!args.updateBaseline && fs.existsSync(baselinePath)) {
+  try {
+    baselineEntries = JSON.parse(fs.readFileSync(baselinePath, 'utf8')).entries ?? {};
+  } catch (e) {
+    console.error(`TOOL ERROR baseline file unreadable: ${ascii(e.message)}`);
+    process.exit(2);
+  }
+}
 fs.mkdirSync(outDir, { recursive: true });
 fs.mkdirSync(goldenDir, { recursive: true });
-const diffCfg = { maxDiffRatio: 0.002, pixelThreshold: 0.1, ...(cfg.diff ?? {}) };
-const viewport = cfg.viewport ?? { width: 1280, height: 800 };
 const axeTags = cfg.axeTags ?? ['wcag2a', 'wcag2aa', 'wcag22aa'];
-const ignoreRules = new Set(cfg.ignoreRules ?? []);
+const minTapSize = cfg.minTapSize ?? 24;
+const minFontSize = cfg.minFontSize ?? 12;
+const checkOverlap = cfg.checkOverlap ?? false;
+const checkFocus = cfg.checkFocus ?? true;
 
 let browser = null;
 let server = null;
 let exitCode = 0;
-const report = { generatedAt: new Date().toISOString(), baseUrl, pages: [] };
+const report = {
+  toolVersion: VERSION,
+  generatedAt: new Date().toISOString(),
+  baseUrl,
+  baseline: baselineEntries ? baselinePath : args.updateBaseline ? baselinePath : null,
+  pages: [],
+};
+
+const sev = (id) => resolveSeverity(cfg.rules, id);
+
+async function runVariant(v) {
+  const entry = {
+    name: v.key, page: v.page.name, url: '', axe: [], heuristics: [], consoleErrors: [],
+    perf: null, diff: { status: 'ok', ratio: 0 }, status: 'ok', error: null,
+    newFindings: 0, baselineFixed: 0,
+  };
+  const lines = [];
+  const contextErrs = [];
+  const reqFail = [];
+  try {
+    const context = await browser.newContext({
+      viewport: v.vp,
+      colorScheme: v.scheme,
+      reducedMotion: v.rm ? 'reduce' : 'no-preference',
+      deviceScaleFactor: cfg.deviceScaleFactor ?? 1,
+      locale: cfg.locale ?? 'en-US',
+      timezoneId: 'UTC',
+    });
+    try {
+      await context.addInitScript(() => {
+        window.__uaLcp = 0;
+        try {
+          new PerformanceObserver((l) => {
+            for (const e of l.getEntries()) window.__uaLcp = Math.max(window.__uaLcp, e.startTime);
+          }).observe({ type: 'largest-contentful-paint', buffered: true });
+        } catch {
+          /* LCP unsupported: budget check skips it */
+        }
+      });
+      const page = await context.newPage();
+      page.setDefaultTimeout(15000);
+      // favicon requests are timed racily (arrive before/after close) and a missing
+      // favicon is not a UI-quality signal — filtering both paths keeps the gate deterministic
+      page.on('console', (m) => {
+        if (m.type() !== 'error') return;
+        if (/favicon\./i.test(m.location()?.url ?? '')) return;
+        const t = m.text();
+        if (cfg.ignoreConsoleRe.some((re) => re.test(t))) return;
+        contextErrs.push(t);
+      });
+      page.on('pageerror', (e) => {
+        const t = String(e);
+        if (!cfg.ignoreConsoleRe.some((re) => re.test(t))) contextErrs.push(t);
+      });
+      page.on('requestfailed', (r) => {
+        const u = r.url();
+        if (/favicon\./i.test(u) || cfg.ignoreRequestsRe.some((re) => re.test(u))) return;
+        reqFail.push(`${u} ${r.failure()?.errorText ?? ''}`);
+      });
+      const url = baseUrl ? new URL(v.page.path ?? '/', baseUrl).href : pathToFileURL(path.resolve(cfgDir, v.page.path)).href;
+      entry.url = url;
+      const resp = await page.goto(url, { waitUntil: 'load' });
+      if (resp && resp.status() >= 400) {
+        entry.heuristics.push({ rule: 'bad-status', selector: '', text: '', detail: `HTTP ${resp.status()}`, level: sev('bad-status') });
+      }
+      await runActions(page, v.page.actions ?? []);
+      // networkidle where reachable (polling apps never reach it — settleMs covers them)
+      await page.waitForLoadState('networkidle', { timeout: cfg.idleTimeoutMs ?? 10000 }).catch(() => {});
+      await page.waitForTimeout(cfg.settleMs ?? 300);
+      await page.addStyleTag({ content: '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}' });
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        await Promise.all([...document.images].filter((i) => !i.complete).map((i) => i.decode().catch(() => {})));
+      });
+      await page.addScriptTag({ path: AXE_PATH });
+      const axeRes = await page.evaluate(async (tags) => window.axe.run(document, { runOnly: { type: 'tag', values: tags } }), axeTags);
+      entry.axe = axeRes.violations.map((v) => ({
+        id: v.id,
+        impact: v.impact ?? 'unknown',
+        nodes: v.nodes.map((n) => (Array.isArray(n.target) ? n.target.join(' ') : String(n.target)).slice(0, 120)),
+        level: sev(v.id),
+      }));
+      // Tab once so the browser marks keyboard modality: without it
+      // :focus-visible never matches after programmatic focus().
+      if (checkFocus) await page.keyboard.press('Tab').catch(() => {});
+      const heur = await page.evaluate(collectHeuristics, { minTapSize, minFontSize, checkOverlap, checkFocus });
+      // clear focus again so no focus ring lands in the golden screenshot
+      if (checkFocus) await page.evaluate(() => document.activeElement?.blur?.());
+      const perf = await page.evaluate(() => {
+        const n = performance.getEntriesByType('navigation')[0];
+        const r = (x) => (Number.isFinite(x) && x > 0 ? Math.round(x) : 0);
+        return { lcp: r(window.__uaLcp ?? 0), ttfb: n ? r(n.responseStart - (n.requestStart || n.fetchStart)) : 0, loadMs: n ? r(n.loadEventEnd - n.startTime) : 0 };
+      });
+      if (cfg.budget) {
+        for (const [value, key] of [[perf.lcp, 'lcpMs'], [perf.ttfb, 'ttfbMs'], [perf.loadMs, 'loadMs']]) {
+          const b = cfg.budget[key];
+          if (b != null && value > b) heur.push({ rule: 'perf-budget', selector: '', text: '', detail: `${key}=${value}ms budget=${b}ms` });
+        }
+      }
+      entry.perf = perf;
+      entry.heuristics.push(...heur.map((x) => ({ ...x, level: sev(x.rule) })));
+
+      const shot = await page.screenshot({ type: 'png' });
+      fs.writeFileSync(path.join(outDir, `${v.key}.current.png`), shot);
+      const rects = [];
+      for (const sel of v.page.ignore ?? []) for (const loc of await page.locator(sel).all()) rects.push(await loc.boundingBox());
+      const goldenPath = path.join(goldenDir, goldenName(v.key, process.platform));
+      const cur = PNG.sync.read(shot);
+      const hadGolden = fs.existsSync(goldenPath);
+      if (!hadGolden || args.update) {
+        paintRects(cur, rects);
+        fs.writeFileSync(goldenPath, PNG.sync.write(cur));
+        entry.diff = { status: hadGolden ? 'updated' : 'created', ratio: 0 };
+      } else {
+        const gold = PNG.sync.read(fs.readFileSync(goldenPath));
+        if (gold.width !== cur.width || gold.height !== cur.height) {
+          entry.diff = { status: 'size-mismatch', ratio: 1 };
+        } else {
+          paintRects(cur, rects);
+          paintRects(gold, rects);
+          const d = new PNG({ width: cur.width, height: cur.height });
+          const n = pixelmatch(cur.data, gold.data, d.data, cur.width, cur.height, { threshold: cfg.diff.pixelThreshold });
+          const ratio = n / (cur.width * cur.height);
+          entry.diff = { status: ratio > cfg.diff.maxDiffRatio ? 'fail' : 'ok', ratio: Number(ratio.toFixed(5)) };
+          if (entry.diff.status === 'fail') fs.writeFileSync(path.join(outDir, `${v.key}.diff.png`), PNG.sync.write(d));
+        }
+      }
+    } finally {
+      await context.close().catch(() => {});
+    }
+  } catch (e) {
+    entry.status = 'error';
+    entry.error = String(e && e.message ? e.message : e).slice(0, 300);
+  }
+
+  // net errors become findings after dedupe
+  entry.consoleErrors = [...new Set([...contextErrs, ...reqFail])].map((message) => ({ message, level: sev('net') }));
+  const isErr = (f) => f.level === 'error';
+  const errCount = entry.axe.filter(isErr).length + entry.heuristics.filter(isErr).length + entry.consoleErrors.filter(isErr).length;
+  const warnCount = entry.axe.filter((f) => f.level === 'warn').length + entry.heuristics.filter((f) => f.level === 'warn').length + entry.consoleErrors.filter((f) => f.level === 'warn').length;
+  entry.offCount = entry.axe.filter((f) => f.level === 'off').length + entry.heuristics.filter((f) => f.level === 'off').length + entry.consoleErrors.filter((f) => f.level === 'off').length;
+  entry.newFindings = errCount;
+  if (baselineEntries) {
+    const keys = [
+      ...entry.axe.filter(isErr).map((x) => baselineKey(v.key, 'axe', x.id)),
+      ...entry.heuristics.filter(isErr).map((x) => baselineKey(v.key, 'heur', x.rule)),
+      ...entry.consoleErrors.filter(isErr).map((x) => baselineKey(v.key, 'net', x.message)),
+    ];
+    const applied = applyBaseline(baselineEntries, keys);
+    entry.newFindings = applied.newFindings.length;
+    entry.baselineFixed = applied.fixed;
+  }
+  if (args.updateBaseline) entry.newFindings = 0;
+
+  // drop 'off' findings from the report: configured away, invisible everywhere
+  entry.axe = entry.axe.filter((f) => f.level !== 'off');
+  entry.heuristics = entry.heuristics.filter((f) => f.level !== 'off');
+  entry.consoleErrors = entry.consoleErrors.filter((f) => f.level !== 'off');
+
+  const diffBad = entry.diff.status === 'fail' || entry.diff.status === 'size-mismatch';
+  const fail = entry.status === 'error' || diffBad || entry.newFindings > 0;
+  exitCode = exitCode || (fail ? 1 : 0);
+  report.pages.push(entry);
+  lines.push(
+    `PAGE ${v.key} axe=${entry.axe.length} heur=${entry.heuristics.length} net=${entry.consoleErrors.length} warn=${warnCount} new=${entry.newFindings}` +
+      (entry.baselineFixed ? ` fixed=${entry.baselineFixed}` : '') +
+      ` diff=${entry.diff.status}:${(entry.diff.ratio * 100).toFixed(3)}% status=${entry.status === 'error' ? 'ERROR' : fail ? 'FAIL' : 'PASS'}`,
+  );
+  if (entry.error) lines.push(`  [error] ${ascii(entry.error)}`);
+  for (const x of entry.axe.filter((f) => f.level !== 'warn').slice(0, 10)) lines.push(`  [axe] ${x.id} (${x.impact}) ${ascii(x.nodes.join(' ; '))}`);
+  for (const x of entry.heuristics.filter((f) => f.level !== 'warn').slice(0, 10)) lines.push(`  [heur] ${x.rule} ${ascii(x.selector)} "${ascii(x.text)}" ${ascii(x.detail)}`);
+  for (const x of entry.consoleErrors.filter((f) => f.level !== 'warn').slice(0, 5)) lines.push(`  [net] ${ascii(x.message)}`);
+  console.log(lines.join('\n'));
+}
+
 try {
   if (args.serve) {
     if (!baseUrl) throw new Error('--serve requires baseUrl (config or --base-url)');
     server = spawn(String(args.serve), { shell: true, cwd: cfgDir, stdio: 'ignore', windowsHide: true });
     await waitForUrl(baseUrl, server);
   }
-  browser = await chromium.launch({ headless: true, channel: cfg.channel ?? 'chrome', executablePath: cfg.executablePath });
-  for (const p of pages) {
-    const context = await browser.newContext({ viewport, colorScheme: cfg.colorScheme ?? 'light' });
-    const page = await context.newPage();
-    page.setDefaultTimeout(15000);
-    const consoleErrs = [];
-    const reqFail = [];
-    // favicon requests are timed racily (arrive before/after close) and a missing
-    // favicon is not a UI-quality signal — filtering both paths keeps the gate deterministic
-    page.on('console', (m) => m.type() === 'error' && !/favicon\./i.test(m.location()?.url ?? '') && consoleErrs.push(m.text()));
-    page.on('pageerror', (e) => consoleErrs.push(String(e)));
-    page.on('requestfailed', (r) => !/favicon\./i.test(r.url()) && reqFail.push(`${r.url()} ${r.failure()?.errorText ?? ''}`));
-    const url = baseUrl ? new URL(p.path ?? '/', baseUrl).href : pathToFileURL(path.resolve(cfgDir, p.path)).href;
-    await page.goto(url, { waitUntil: 'load' });
-    for (const a of p.actions ?? []) {
-      if (a.wait) await page.waitForTimeout(a.wait);
-      else if (a.clickText) await page.getByText(a.clickText, { exact: true }).first().click();
-      else if (a.click) await page.locator(a.click).first().click();
-      else throw new Error(`page ${p.name}: unknown action ${JSON.stringify(a)}`);
-    }
-    await page.waitForTimeout(cfg.settleMs ?? 300);
-    await page.addStyleTag({ content: '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}' });
-    await page.evaluate(async () => document.fonts.ready);
-    await page.addScriptTag({ path: AXE_PATH });
-    const axeRes = await page.evaluate(async (tags) => window.axe.run(document, { runOnly: { type: 'tag', values: tags } }), axeTags);
-    const axeViol = axeRes.violations
-      .filter((v) => !ignoreRules.has(v.id))
-      .map((v) => ({ id: v.id, impact: v.impact ?? 'unknown', nodes: v.nodes.map((n) => (Array.isArray(n.target) ? n.target.join(' ') : String(n.target)).slice(0, 120)) }));
-    const heur = (await page.evaluate(collectHeuristics, { minTapSize: cfg.minTapSize ?? 24, minFontSize: cfg.minFontSize ?? 12 })).filter((x) => !ignoreRules.has(x.rule));
-    const shot = await page.screenshot({ type: 'png' });
-    fs.writeFileSync(path.join(outDir, `${p.name}.current.png`), shot);
-    const rects = [];
-    for (const sel of p.ignore ?? []) for (const loc of await page.locator(sel).all()) rects.push(await loc.boundingBox());
-    let diff = { status: 'ok', ratio: 0 };
-    const goldenPath = path.join(goldenDir, `${p.name}.png`);
-    const cur = PNG.sync.read(shot);
-    const hadGolden = fs.existsSync(goldenPath);
-    if (!hadGolden || args.update) {
-      paintRects(cur, rects);
-      fs.writeFileSync(goldenPath, PNG.sync.write(cur));
-      diff = { status: hadGolden ? 'updated' : 'created', ratio: 0 };
-    } else {
-      const gold = PNG.sync.read(fs.readFileSync(goldenPath));
-      if (gold.width !== cur.width || gold.height !== cur.height) {
-        diff = { status: 'size-mismatch', ratio: 1 };
-      } else {
-        paintRects(cur, rects);
-        paintRects(gold, rects);
-        const d = new PNG({ width: cur.width, height: cur.height });
-        const n = pixelmatch(cur.data, gold.data, d.data, cur.width, cur.height, { threshold: diffCfg.pixelThreshold });
-        const ratio = n / (cur.width * cur.height);
-        diff = { status: ratio > diffCfg.maxDiffRatio ? 'fail' : 'ok', ratio: Number(ratio.toFixed(5)) };
-        if (diff.status === 'fail') fs.writeFileSync(path.join(outDir, `${p.name}.diff.png`), PNG.sync.write(d));
-      }
-    }
-    await context.close();
-    const net = [...new Set([...consoleErrs, ...reqFail])];
-    const fail = axeViol.length + heur.length + net.length > 0 || diff.status === 'fail' || diff.status === 'size-mismatch';
-    exitCode = exitCode || (fail ? 1 : 0);
-    report.pages.push({ name: p.name, url, axe: axeViol, heuristics: heur, consoleErrors: net, diff });
-    console.log(`PAGE ${p.name} axe=${axeViol.length} heur=${heur.length} net=${net.length} diff=${diff.status}:${(diff.ratio * 100).toFixed(3)}% status=${fail ? 'FAIL' : 'PASS'}`);
-    for (const v of axeViol.slice(0, 10)) console.log(`  [axe] ${v.id} (${v.impact}) ${ascii(v.nodes.join(' ; '))}`);
-    for (const h of heur.slice(0, 10)) console.log(`  [heur] ${h.rule} ${ascii(h.selector)} "${ascii(h.text)}" ${ascii(h.detail)}`);
-    for (const c of net.slice(0, 5)) console.log(`  [net] ${ascii(c)}`);
+  browser = await chromium.launch({
+    headless: true,
+    channel: cfg.channel ?? 'chrome',
+    executablePath: cfg.executablePath,
+    // deterministic rendering across machines: fixed color profile, grayscale AA,
+    // stable fonts, no overlay compositing surprises
+    args: cfg.launchArgs ?? ['--force-color-profile=srgb', '--disable-lcd-text', '--hide-scrollbars', '--font-render-hinting=none'],
+  });
+  const variants = buildVariants(pages, cfg);
+  const conc = args.concurrency !== undefined ? Number(args.concurrency) : cfg.concurrency;
+  if (!Number.isInteger(conc) || conc < 1 || conc > 8) {
+    console.error('TOOL ERROR --concurrency must be an integer 1..8');
+    exitCode = 2;
+  } else {
+    await pool(variants, conc, runVariant);
   }
 } catch (e) {
   console.error(`TOOL ERROR ${ascii(e && e.message ? e.message : e)}`);
@@ -235,8 +494,30 @@ try {
   if (browser) await browser.close().catch(() => {});
   killTree(server);
 }
+
+report.pages.sort((a, b) => a.name.localeCompare(b.name));
+
+if (args.updateBaseline) {
+  const keys = [];
+  for (const p of report.pages) {
+    keys.push(...p.axe.map((x) => baselineKey(p.name, 'axe', x.id)));
+    keys.push(...p.heuristics.map((x) => baselineKey(p.name, 'heur', x.rule)));
+    keys.push(...p.consoleErrors.map((x) => baselineKey(p.name, 'net', x.message)));
+  }
+  fs.writeFileSync(baselinePath, JSON.stringify(buildBaseline(keys), null, 2));
+  console.log(`BASELINE updated ${Object.keys(buildBaseline(keys).entries).length} entries -> ${ascii(path.relative(process.cwd(), baselinePath) || baselinePath)}`);
+}
+
 fs.writeFileSync(path.join(outDir, 'report.json'), JSON.stringify(report, null, 2));
+fs.writeFileSync(path.join(outDir, 'report.html'), buildHtmlReport(report));
+fs.writeFileSync(path.join(outDir, 'report.junit.xml'), buildJUnit(report));
+if (process.env.GITHUB_ACTIONS) {
+  const ann = ghLines(report);
+  if (ann.length) console.log(ann.join('\n'));
+}
 const sum = (k) => report.pages.reduce((a, p) => a + p[k].length, 0);
 const diffs = report.pages.filter((p) => p.diff.status === 'fail' || p.diff.status === 'size-mismatch').length;
-console.log(`TOTAL pages=${report.pages.length} axe=${sum('axe')} heur=${sum('heuristics')} net=${sum('consoleErrors')} diff-fail=${diffs} exit=${exitCode}`);
+const news = report.pages.reduce((a, p) => a + p.newFindings, 0);
+const errs = report.pages.filter((p) => p.status === 'error').length;
+console.log(`TOTAL pages=${report.pages.length} axe=${sum('axe')} heur=${sum('heuristics')} net=${sum('consoleErrors')} new=${news} diff-fail=${diffs} page-errors=${errs} exit=${exitCode}`);
 process.exit(exitCode);

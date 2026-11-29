@@ -1,6 +1,7 @@
-// Self-test: the bad fixture MUST fail with the exact rule set (red proof),
-// the good fixture must pass twice (golden created, then diff=0), and
-// --update/--pages must behave. Run: npm test
+// Self-test for ui-audit: red-proofs every rule, the three fixed bugs
+// (--base-url flag, per-page error isolation, HTTP status finding), severity
+// levels, baseline ratchet, viewport matrix, actions DSL, perf budget,
+// reports, concurrency and GitHub annotations. Run: npm test
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,11 +13,13 @@ const tmp = path.join(process.env.TEMP || '/tmp', 'ui-audit-selftest');
 fs.rmSync(tmp, { recursive: true, force: true });
 fs.mkdirSync(tmp, { recursive: true });
 
+// a realistic framework 404: valid clean HTML served with status 404
+const NOT_FOUND = '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Not Found</title></head><body><main><h1>404 Not Found</h1><p>The requested page does not exist.</p></main></body></html>';
 const server = http.createServer((req, res) => {
   const file = path.join(here, 'fixtures', decodeURIComponent(req.url.split('?')[0]));
   if (!file.startsWith(path.join(here, 'fixtures')) || !fs.existsSync(file)) {
-    res.writeHead(404);
-    res.end();
+    res.writeHead(404, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(NOT_FOUND);
     return;
   }
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -24,23 +27,28 @@ const server = http.createServer((req, res) => {
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}`;
+const osT = { win32: 'win', darwin: 'mac', linux: 'linux' }[process.platform] ?? 'other';
 
-const cfgPath = path.join(tmp, 'ui-audit.config.json');
-fs.writeFileSync(
-  cfgPath,
-  JSON.stringify({ baseUrl: base, viewport: { width: 800, height: 600 }, pages: [{ name: 'bad', path: '/bad.html' }, { name: 'good', path: '/good.html' }] }),
-);
-const reportPath = path.join(tmp, 'ui-audit-report', 'report.json');
+const vp = { width: 800, height: 600 };
+const mkCfg = (tag, body) => {
+  const p = path.join(tmp, `${tag}.json`);
+  fs.writeFileSync(p, JSON.stringify(body));
+  return p;
+};
 // async spawn: spawnSync would block this process' event loop and starve the fixture server
-const run = (extra = []) =>
+const run = (cfgPath, extra = [], env = {}) =>
   new Promise((res) => {
-    const c = spawn(process.execPath, [path.join(here, 'index.mjs'), '--config', cfgPath, ...extra], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const c = spawn(process.execPath, [path.join(here, 'index.mjs'), '--config', cfgPath, ...extra], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, ...env },
+    });
     let stdout = '';
     let stderr = '';
     c.stdout.on('data', (d) => (stdout += d));
     c.stderr.on('data', (d) => (stderr += d));
     c.on('close', (status) => res({ status, stdout, stderr }));
   });
+const readReport = (out) => JSON.parse(fs.readFileSync(path.join(tmp, out, 'report.json'), 'utf8'));
 
 let failed = 0;
 const check = (ok, what) => {
@@ -48,29 +56,179 @@ const check = (ok, what) => {
   if (!ok) failed++;
 };
 
-const r1 = await run();
+const badDef = { name: 'bad', path: '/bad.html' };
+const goodDef = { name: 'good', path: '/good.html' };
+
+// ---- main: every rule fires on bad, 404 caught, good clean, reports written ----
+const mainCfg = mkCfg('main', {
+  baseUrl: base, viewport: vp, checkOverlap: true,
+  goldenDir: 'main-goldens', outDir: 'main-out',
+  pages: [badDef, { name: 'missing', path: '/gone.html' }, goodDef],
+});
+const r1 = await run(mainCfg);
 check(r1.status === 1, `run1 exits 1 (got ${r1.status}) ${r1.stderr.slice(0, 200)}`);
-const rep1 = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
-const bad = rep1.pages.find((p) => p.name === 'bad');
-const good = rep1.pages.find((p) => p.name === 'good');
-const rules = new Set([...bad.heuristics.map((h) => h.rule), ...bad.axe.map((a) => a.id)]);
-for (const need of ['color-contrast', 'label', 'page-overflow-x', 'clipped-text', 'tiny-font', 'small-target']) {
+const rep1 = readReport('main-out');
+const bad1 = rep1.pages.find((p) => p.name === 'bad@800x600-light');
+check(!!bad1, 'variant key format name@WxH-scheme');
+const rules = new Set([...(bad1?.heuristics ?? []).map((h) => h.rule), ...(bad1?.axe ?? []).map((a) => a.id)]);
+for (const need of ['color-contrast', 'label', 'page-overflow-x', 'clipped-text', 'tiny-font', 'small-target', 'target-spacing', 'focus-invisible', 'text-overlap']) {
   check(rules.has(need), `bad page triggers ${need}`);
 }
-check(good.axe.length === 0 && good.heuristics.length === 0 && good.consoleErrors.length === 0, 'good page clean');
-check(good.diff.status === 'created', `good golden created (got ${good.diff.status})`);
-check(fs.existsSync(path.join(tmp, 'goldens', 'good.png')), 'golden file on disk');
+check((bad1?.consoleErrors ?? []).some((c) => c.message.includes('widget-boom')), 'bad net error captured');
+const miss1 = rep1.pages.find((p) => p.name === 'missing@800x600-light');
+check((miss1?.heuristics ?? []).some((h) => h.rule === 'bad-status' && h.detail === 'HTTP 404'), 'missing page: explicit bad-status HTTP 404');
+const good1 = rep1.pages.find((p) => p.name === 'good@800x600-light');
+check(good1.axe.length === 0 && good1.heuristics.length === 0 && good1.consoleErrors.length === 0, 'good page clean');
+check(good1.diff.status === 'created', `good golden created (got ${good1.diff.status})`);
+check(fs.existsSync(path.join(tmp, 'main-goldens', `good@800x600-light.${osT}.png`)), 'golden keyed by variant + OS');
+const htmlTxt = fs.readFileSync(path.join(tmp, 'main-out', 'report.html'), 'utf8');
+check(htmlTxt.includes('bad-status') && htmlTxt.includes('good@800x600-light'), 'report.html has findings and variants');
+const xmlTxt = fs.readFileSync(path.join(tmp, 'main-out', 'report.junit.xml'), 'utf8');
+check(xmlTxt.includes('<failure') && xmlTxt.includes('bad-status'), 'junit xml has failures incl bad-status');
 
-const r2 = await run();
-const rep2 = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
-const good2 = rep2.pages.find((p) => p.name === 'good');
+// ---- determinism: second run diffs 0 ----
+const r2 = await run(mainCfg);
+const rep2 = readReport('main-out');
+const good2 = rep2.pages.find((p) => p.name === 'good@800x600-light');
 check(r2.status === 1, 'run2 still exits 1 (bad page)');
 check(good2.diff.status === 'ok' && good2.diff.ratio === 0, `good diff deterministic 0 (got ${good2.diff.status}:${good2.diff.ratio})`);
 
-const r3 = await run(['--pages', 'good', '--update']);
-const rep3 = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+// ---- legacy flags ----
+const r3 = await run(mainCfg, ['--pages', 'good', '--update']);
+const rep3 = readReport('main-out');
 check(r3.status === 0, 'run3 (--pages good --update) exits 0');
 check(rep3.pages.length === 1 && rep3.pages[0].diff.status === 'updated', 'golden updated via --update');
+
+// ---- bug 1 (red proof): documented --base-url flag must work ----
+const b1Cfg = mkCfg('b1', { viewport: vp, goldenDir: 'b1-goldens', outDir: 'b1-out', pages: [goodDef] });
+const rb1 = await run(b1Cfg, ['--base-url', base]);
+check(rb1.status === 0 && readReport('b1-out').pages[0].diff.status === 'created', `--base-url flag honored (exit ${rb1.status}) ${rb1.stderr.slice(0, 120)}`);
+const rbogus = await run(b1Cfg, ['--baseurl', base]);
+check(rbogus.status === 2 && /unknown flag/.test(rbogus.stderr), 'unknown flag rejected with exit 2');
+
+// ---- version visibility: --version flag + toolVersion stamped in report.json ----
+const pkgVer = JSON.parse(fs.readFileSync(path.join(here, 'package.json'), 'utf8')).version;
+const rv = await run(b1Cfg, ['--version']);
+check(rv.status === 0 && rv.stdout.trim() === `ui-audit ${pkgVer}`, `--version prints ${pkgVer} (exit ${rv.status})`);
+check(rep3.toolVersion === pkgVer, 'report.json records toolVersion');
+
+// ---- bug 2 (red proof): one broken page must not abort the other pages ----
+const brokenCfg = mkCfg('broken', {
+  baseUrl: base, viewport: vp, goldenDir: 'broken-goldens', outDir: 'broken-out',
+  pages: [{ name: 'broken', path: '//nonexistent.invalid' }, goodDef],
+});
+const rBroken = await run(brokenCfg);
+const repBroken = readReport('broken-out');
+const brokenE = repBroken.pages.find((p) => p.page === 'broken');
+const goodInBroken = repBroken.pages.find((p) => p.page === 'good');
+check(rBroken.status === 1, `broken page exits 1 (findings), not 2 (tool error) (got ${rBroken.status})`);
+check(brokenE?.status === 'error' && !!brokenE.error, 'broken page recorded with status=error');
+check(goodInBroken && goodInBroken.status === 'ok', 'good page completed in the same run (no abort-all)');
+
+// ---- bug 3 red proof covered by main run: bad-status on clean 404 doc ----
+
+// ---- actions DSL: fill/press/waitFor/scroll/check/hover + reveal changes findings ----
+const actsCfg = mkCfg('acts', {
+  baseUrl: base, viewport: vp, goldenDir: 'acts-goldens', outDir: 'acts-out',
+  pages: [{
+    ...badDef,
+    actions: [
+      { clickText: 'Reveal' }, { waitFor: '#late' }, { fill: '#who', text: 'typed' },
+      { check: '#agree' }, { hover: '#reveal' }, { scroll: '#t1' }, { press: 'End' }, { wait: 50 },
+    ],
+  }],
+});
+const rActs = await run(actsCfg);
+const actsBad = readReport('acts-out').pages[0];
+check(rActs.status === 1, `actions run exits 1 (got ${rActs.status}) ${rActs.stderr.slice(0, 150)}`);
+check((actsBad.heuristics ?? []).some((h) => h.rule === 'tiny-font' && h.text.includes('Late revealed')), 'actions executed (revealed tiny text found)');
+
+// ---- severity: "*"=warn => findings listed but exit 0 ----
+const warnCfg = mkCfg('warn', { baseUrl: base, viewport: vp, goldenDir: 'w-goldens', outDir: 'w-out', pages: [badDef], rules: { '*': 'warn' } });
+const rWarn = await run(warnCfg);
+const warnBad = readReport('w-out').pages[0];
+check(rWarn.status === 0 && /new=0/.test(rWarn.stdout), `all-warn exits 0 (got ${rWarn.status})`);
+check(warnBad.axe.length > 0 && warnBad.heuristics.length > 0, 'warn findings still reported');
+
+// ---- baseline ratchet ----
+const blCfg = mkCfg('bl', {
+  baseUrl: base, viewport: vp, checkOverlap: true, baseline: 'bl-base.json',
+  goldenDir: 'bl-goldens', outDir: 'bl-out', pages: [badDef, goodDef],
+});
+const blPath = path.join(tmp, 'bl-base.json');
+const rBl1 = await run(blCfg, ['--update-baseline']);
+check(rBl1.status === 0 && /BASELINE updated/.test(rBl1.stdout), `--update-baseline exits 0 (got ${rBl1.status}) ${rBl1.stderr.slice(0, 150)}`);
+check(fs.existsSync(blPath), 'baseline file written');
+const rBl2 = await run(blCfg);
+check(rBl2.status === 0 && /new=0/.test(rBl2.stdout), `baselined findings do not fail the gate (got ${rBl2.status})`);
+// regression: drop clipped-text allowance -> it must fail again
+let bl = JSON.parse(fs.readFileSync(blPath, 'utf8'));
+for (const k of Object.keys(bl.entries)) if (k.endsWith('|heur|clipped-text')) delete bl.entries[k];
+fs.writeFileSync(blPath, JSON.stringify(bl));
+const rBl3 = await run(blCfg);
+check(rBl3.status === 1 && /new=1/.test(rBl3.stdout), `removed baseline allowance flags regression (got ${rBl3.status})`);
+// shrink on re-pin, then fixed-count: over-pinned entries report fixed
+await run(blCfg, ['--update-baseline']);
+bl = JSON.parse(fs.readFileSync(blPath, 'utf8'));
+const tk = Object.keys(bl.entries).find((k) => k.endsWith('|heur|tiny-font'));
+bl.entries[tk] += 3;
+fs.writeFileSync(blPath, JSON.stringify(bl));
+const rBl4 = await run(blCfg);
+check(rBl4.status === 0 && /fixed=1/.test(rBl4.stdout), `over-pinned baseline reports fixed=1 (got ${rBl4.status})`);
+await run(blCfg, ['--update-baseline']);
+bl = JSON.parse(fs.readFileSync(blPath, 'utf8'));
+check(bl.entries[tk] === 1, 're-pin shrinks baseline back to current counts');
+
+// ---- ignoreConsole + legacy ignoreRules ----
+const icCfg = mkCfg('ic', {
+  baseUrl: base, viewport: vp, goldenDir: 'ic-goldens', outDir: 'ic-out', pages: [badDef],
+  ignoreConsole: ['widget-boom'], ignoreRules: ['tiny-font'],
+});
+await run(icCfg);
+const icBad = readReport('ic-out').pages[0];
+check(!icBad.consoleErrors.some((c) => c.message.includes('widget-boom')), 'ignoreConsole filters matched errors');
+check(!icBad.heuristics.some((h) => h.rule === 'tiny-font'), 'legacy ignoreRules removes rule entirely');
+
+// ---- viewport matrix ----
+const vpCfg = mkCfg('vp', {
+  baseUrl: base, viewports: [vp, { width: 400, height: 400 }],
+  goldenDir: 'vp-goldens', outDir: 'vp-out', pages: [goodDef],
+});
+const rVp1 = await run(vpCfg);
+const repVp = readReport('vp-out');
+check(rVp1.status === 0 && repVp.pages.length === 2, `matrix creates 2 variants (got ${repVp.pages.length})`);
+check(fs.existsSync(path.join(tmp, 'vp-goldens', `good@400x400-light.${osT}.png`)), 'mobile golden keyed separately');
+const repVp2 = readReport(await run(vpCfg) && 'vp-out');
+check(repVp2.pages.every((p) => p.diff.status === 'ok' && p.diff.ratio === 0), 'both matrix variants diff 0 on rerun');
+
+// ---- perf budget ----
+const perfCfg = mkCfg('perf', { baseUrl: base, viewport: vp, goldenDir: 'p-goldens', outDir: 'p-out', pages: [goodDef], budget: { lcpMs: 1 } });
+const rPerf = await run(perfCfg);
+const perfGood = readReport('p-out').pages[0];
+check(rPerf.status === 1 && perfGood.heuristics.some((h) => h.rule === 'perf-budget'), `lcpMs:1 budget fails (exit ${rPerf.status})`);
+check(perfGood.perf && perfGood.perf.lcp > 0, 'LCP observed via buffered observer');
+
+// ---- colorScheme + reducedMotion variants ----
+const darkCfg = mkCfg('dark', { baseUrl: base, viewport: vp, goldenDir: 'd-goldens', outDir: 'd-out', pages: [goodDef], colorScheme: 'dark' });
+const rDark = await run(darkCfg);
+check(rDark.status === 0 && readReport('d-out').pages[0].name.endsWith('-dark'), 'dark colorScheme variant keyed');
+const rmCfg = mkCfg('rm', { baseUrl: base, viewport: vp, goldenDir: 'r-goldens', outDir: 'r-out', pages: [goodDef], reducedMotion: true });
+const rRm = await run(rmCfg);
+check(rRm.status === 0 && readReport('r-out').pages[0].name.endsWith('+rm'), 'reducedMotion variant keyed');
+
+// ---- config validation ----
+const dupCfg = mkCfg('dup', { baseUrl: base, pages: [{ name: 'x', path: '/' }, { name: 'x', path: '/y' }] });
+const rDup = await run(dupCfg);
+check(rDup.status === 2 && /duplicate page name "x"/.test(rDup.stderr), 'duplicate page names rejected');
+
+// ---- concurrency ----
+const rConc = await run(mainCfg, ['--concurrency', '3']);
+check(rConc.status === 1 && /TOTAL pages=3/.test(rConc.stdout), 'concurrency 3 runs all pages (exit 1 expected)');
+
+// ---- GitHub annotations ----
+const ghCfg = mkCfg('gh', { baseUrl: base, viewport: vp, goldenDir: 'g-goldens', outDir: 'g-out', pages: [badDef], rules: { '*': 'warn', 'small-target': 'error' } });
+const rGh = await run(ghCfg, [], { GITHUB_ACTIONS: 'true' });
+check(rGh.stdout.includes('::error title=ui-audit') && rGh.stdout.includes('[small-target]'), 'GITHUB_ACTIONS emits annotations for error findings only');
 
 server.close();
 console.log(failed === 0 ? 'SELFTEST OK' : `SELFTEST FAILED count=${failed}`);

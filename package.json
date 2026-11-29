@@ -1,19 +1,36 @@
 {
   "name": "ui-audit",
-  "version": "0.1.0",
-  "description": "Headless UI quality gate: axe-core WCAG checks, layout heuristics (overflow, clipped text, tiny fonts, small tap targets) and golden-screenshot diff over playwright-core. Framework-agnostic: point it at any local URL.",
+  "version": "0.2.0",
+  "description": "Headless UI quality gate: axe-core WCAG checks, layout heuristics (overflow, clipped text, tiny fonts, small tap targets, spacing, focus ring), HTTP status and perf budgets, severity levels, baseline ratchet and golden-screenshot diff over playwright-core. Framework-agnostic: point it at any local URL.",
   "type": "module",
   "license": "MIT",
   "bin": {
     "ui-audit": "index.mjs"
   },
+  "files": [
+    "index.mjs",
+    "lib.mjs"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
-    "test": "node selftest.mjs"
+    "test": "node selftest.mjs",
+    "test:unit": "vitest run",
+    "mutate": "stryker run"
   },
   "dependencies": {
     "axe-core": "^4.11.0",
     "pixelmatch": "^7.1.0",
     "playwright-core": "^1.65.1",
     "pngjs": "^7.0.0"
+  },
+  "devDependencies": {
+    "@stryker-mutator/core": "^10.1.1",
+    "@stryker-mutator/vitest-runner": "^10.1.1",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "qs": "^6.16.1"
   }
 }
