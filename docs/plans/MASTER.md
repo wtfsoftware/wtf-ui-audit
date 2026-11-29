@@ -63,3 +63,25 @@ console+net с severity и фильтрами; perf-бюджеты (lcp/ttfb/loa
 вариантов; golden-diff с ignore и OS-ключом; auth через `storageState` +
 `--capture-login`; baseline-ratchet; html/junit/gh-репорты; строгий CLI;
 unit-тесты (78) + мут-гейт Stryker (100%) + e2e selftest с red-proof.
+
+## Итог: разумный максимум достигнут (v0.4.3, 2026-11-29)
+
+Поверхность проверена целиком под критерий «скачал — заработало»: zero-config по
+URL и по полному URL в `--capture-login`, `--init`, автоцепочка браузеров, capture
+против холодного приложения (`--serve`, убой всей группы процессов на обеих ОС),
+headed-путь проверен живьём (видимое Chrome-окно, Enter → state). Гейты:
+vitest 78/78, Stryker 100.00 (0 survived, lib.mjs), полный e2e selftest зелёный
+локально и на Linux CI (node 20+22), чистая установка `npx github:wtfsoftware/ui-audit`
+печатает релизную версию.
+
+Осталось только за пользователем:
+- публикация в npm (аккаунт + выбор имени пакета); README уже документирует
+  `npx github:wtfsoftware/ui-audit` как рабочий путь установки.
+
+Принятые trade-off'ы (задокументированы в README Known limitations, не дефекты):
+region-маски следуют текущим bounding box; `checkLinks` требует честных 4xx от
+сервера (по умолчанию выключен); CLS на молчащем движке — `null` + finding
+unmeasurable, никогда ложный 0.
+
+Дальнейшие расширения (тренды между прогонами, дашборды, облачные отчёты) — это
+новая продуктовая область, а не заделка дефектов: не начинаю без явного решения.
