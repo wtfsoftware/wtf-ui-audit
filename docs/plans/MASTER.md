@@ -51,6 +51,7 @@
 | auth «за логином» | Страницы за логином нельзя было ауди-ить — нечем было подставить сессию | done 0.4.0: config `storageState` + `--capture-login` (headed вход по Enter, `--headless` для скрипта); отсутствующий путь → exit 2; дефолт-имя подхватывается только если есть |
 | golden-детерминизм | Анимации двигали golden между прогонами: `addStyleTag{animation:none}` не гасит Web Animations API (`element.animate`) | done 0.4.0: в `page.screenshot` добавлены `animations:'disabled'`, `caret:'hide'`; red-proof — fixture с WAAPI-боксом дрейфовал 0.067%, после — 0 |
 | shell-ловушка | `cmd /c "... & echo %ERRORLEVEL%"` раскрывает `%ERRORLEVEL%` на парсинге — маркер выхода врал (0 при реальном fail); маскировал красный selftest | done: `cmd /v:on /c "... & echo X=!ERRORLEVEL!"` (отложенное раскрытие); проверено — честный 0/1 |
+| CI flake | Прогон тега v0.4.0 упал на «error.png сохранён»: для connection-refused страницы Chromium может не иметь кадра для съёмки (локально Chrome рисует, Linux-Chromium — гонка); сам инструмент деградировал корректно — тест требовал невозможного | done 0.4.1: assertion перенесён на детерминированный кейс «отрисовалось → action упал» (новый knob `actionTimeoutMs` 100..120000, default 15000); connection-refused оставлен на status:error + no-abort |
 
 ## Что уже есть (не дублировать)
 

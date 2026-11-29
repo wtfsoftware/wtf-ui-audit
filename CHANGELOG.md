@@ -5,6 +5,18 @@ Tool version is stamped into every `report.json` as `toolVersion` and printed by
 directory updates all of them at once; check what a given report was produced
 with via its `toolVersion`.
 
+## 0.4.1 - 2026-11-29
+
+CI flake fix + a fail-fast knob for stuck selectors:
+
+- Fixed a non-deterministic self-test assertion: `error.png` was asserted on a
+  connection-refused page, where Chromium may not have a frame to capture (flaky on
+  Linux runners). Now asserted on a page that renders then fails an action, where
+  the screenshot is reliable; the connection-refused path still asserts `status:error`
+  and no abort-all.
+- `actionTimeoutMs` config (default 15000, 100..120000): bounds every `actions` step,
+  so a stuck selector fails fast and still saves `<variant>.error.png`.
+
 ## 0.4.0 - 2026-11-29
 
 Pages behind a login, and animated pages that diff deterministically:

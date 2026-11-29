@@ -423,7 +423,7 @@ async function runVariant(v) {
         }
       });
       page = await context.newPage();
-      page.setDefaultTimeout(15000);
+      page.setDefaultTimeout(cfg.actionTimeoutMs ?? 15000);
       // favicon requests are timed racily (arrive before/after close) and a missing
       // favicon is not a UI-quality signal — filtering both paths keeps the gate deterministic
       page.on('console', (m) => {

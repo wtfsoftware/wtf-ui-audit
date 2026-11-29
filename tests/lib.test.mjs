@@ -209,6 +209,11 @@ describe('normalizeConfig full branch coverage', () => {
     expect(() => normalizeConfig({ ...base(), storageState: 42 })).toThrow(/storageState must be a non-empty path string/);
     expect(() => normalizeConfig({ ...base(), storageState: '  ' })).toThrow(/storageState must be a non-empty path string/);
     expect(normalizeConfig({ ...base(), storageState: 'auth-state.json' }).storageState).toBe('auth-state.json');
+    expect(() => normalizeConfig({ ...base(), actionTimeoutMs: 99 })).toThrow(/actionTimeoutMs must be an integer 100\.\.120000/);
+    expect(() => normalizeConfig({ ...base(), actionTimeoutMs: 120001 })).toThrow(/actionTimeoutMs/);
+    expect(normalizeConfig({ ...base(), actionTimeoutMs: 400 }).actionTimeoutMs).toBe(400);
+    expect(normalizeConfig({ ...base(), actionTimeoutMs: 100 }).actionTimeoutMs).toBe(100);
+    expect(normalizeConfig({ ...base(), actionTimeoutMs: 120000 }).actionTimeoutMs).toBe(120000);
     expect(() => normalizeConfig({ ...base(), settleMs: -1 })).toThrow(/settleMs/);
   });
 });

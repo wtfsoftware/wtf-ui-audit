@@ -191,6 +191,8 @@ export function normalizeConfig(raw) {
     fail('storageState must be a non-empty path string (captured with --capture-login)');
 
   if (cfg.settleMs !== undefined && !(isInt(cfg.settleMs) && cfg.settleMs >= 0)) fail('settleMs must be a non-negative integer');
+  if (cfg.actionTimeoutMs !== undefined && !(isInt(cfg.actionTimeoutMs) && cfg.actionTimeoutMs >= 100 && cfg.actionTimeoutMs <= 120000))
+    fail('actionTimeoutMs must be an integer 100..120000');
   return cfg;
 }
 

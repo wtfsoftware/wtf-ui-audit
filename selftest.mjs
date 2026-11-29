@@ -167,9 +167,20 @@ const brokenE = repBroken.pages.find((p) => p.page === 'broken');
 const goodInBroken = repBroken.pages.find((p) => p.page === 'good');
 check(rBroken.status === 1, `broken page exits 1 (findings), not 2 (tool error) (got ${rBroken.status})`);
 check(brokenE?.status === 'error' && !!brokenE.error, 'broken page recorded with status=error');
-check(fs.existsSync(path.join(tmp, 'broken-out', 'broken@800x600-light.error.png')), 'failed page screenshot saved as error.png');
-check(brokenE?.errorShot === true, 'report marks errorShot on the failed page');
 check(goodInBroken && goodInBroken.status === 'ok', 'good page completed in the same run (no abort-all)');
+
+// error.png on a page that renders fine then fails mid-run (an action times out):
+// the screenshot is taken on a drawn page, so this is deterministic (unlike the
+// connection-refused case, where Chromium may not have a frame to capture).
+const shotCfg = mkCfg('shot', {
+  baseUrl: base, viewport: vp, goldenDir: 'shot-goldens', outDir: 'shot-out', actionTimeoutMs: 300,
+  pages: [{ name: 'shot', path: '/good.html', actions: [{ click: '#never-exists-xyz' }] }],
+});
+const rShot = await run(shotCfg);
+const shotE = readReport('shot-out').pages[0];
+check(rShot.status === 1 && shotE.status === 'error', `action failure recorded as page error (exit ${rShot.status})`);
+check(fs.existsSync(path.join(tmp, 'shot-out', 'shot@800x600-light.error.png')), 'failed page screenshot saved as error.png');
+check(shotE.errorShot === true, 'report marks errorShot on the failed page');
 
 // ---- bug 3 red proof covered by main run: bad-status on clean 404 doc ----
 

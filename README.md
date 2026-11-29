@@ -33,6 +33,7 @@ npm yet (name/account pending) — clone or `npx github:wtfsoftware/ui-audit`.
   "colorScheme": "light",
   "channel": "chrome",
   "settleMs": 300,
+  "actionTimeoutMs": 15000,
   "axeTags": ["wcag2a", "wcag2aa", "wcag22aa"],
   "rules": { "*": "error", "tiny-font": "warn", "color-contrast": "error" },
   "minTapSize": 24,
@@ -67,7 +68,9 @@ npm yet (name/account pending) — clone or `npx github:wtfsoftware/ui-audit`.
 - `pages[].path` — relative to `baseUrl`; if no `baseUrl`, a file path relative to
   the config, audited via `file://` (static landing pages).
 - `actions` run before the audit: `wait` (ms), `click`, `clickText`, `fill` (+`text`),
-  `press`, `waitFor`, `scroll`, `check`, `uncheck`, `hover`.
+  `press`, `waitFor`, `scroll`, `check`, `uncheck`, `hover`. Each honors
+  `actionTimeoutMs` (default 15000, 100..120000) — a low value fails fast on a stuck
+  selector and still saves `<variant>.error.png` for triage.
 - `ignore` — CSS selectors masked (painted over) in the golden diff. The mask follows
   the element's *current* bounding box: if it moves, the diff at its new location is
   no longer masked (known trade-off of region masks).
