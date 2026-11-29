@@ -1,0 +1,19 @@
+{
+  "name": "ui-audit",
+  "version": "0.1.0",
+  "description": "Headless UI quality gate: axe-core WCAG checks, layout heuristics (overflow, clipped text, tiny fonts, small tap targets) and golden-screenshot diff over playwright-core. Framework-agnostic: point it at any local URL.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "ui-audit": "index.mjs"
+  },
+  "scripts": {
+    "test": "node selftest.mjs"
+  },
+  "dependencies": {
+    "axe-core": "^4.11.0",
+    "pixelmatch": "^7.1.0",
+    "playwright-core": "^1.65.1",
+    "pngjs": "^7.0.0"
+  }
+}
