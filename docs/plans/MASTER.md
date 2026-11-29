@@ -39,7 +39,7 @@
 | npm audit | 5 moderate: qs (цепочка stryker→typed-rest-client) — done: overrides `qs ^6.16.1` (поставлен 6.17.1); minimatch GHSA-g3hv-75wg-m249 — фиксов нет, dev-only, задокументировано в README | done: 3 moderate (minimatch-цепочка, no fix upstream) |
 | selftest | Базовый конфиг-файл selftest'а collided с default baseline-именем | done: переименован (bl-base.json) |
 | скилл ui-audit | Глобальный скилл описывал старую поверхность (viewport/ignoreRules, 3 действия, без baseline/severity/вариантов) — будущие сессии подключали бы проекты по устаревшему API | done: SKILL.md переписан под текущую поверхность |
-| дистрибуция | GitHub `wtfsoftware/ui-audit` существует, но с 1 старым коммитом (нет lib.mjs/тестов/фич); локальный checkout вообще не git-репозиторий — проекта-потребителя нечем «кормить» | done (со стороны кода): версия 0.2.0, `--version`, `toolVersion` в report.json, CHANGELOG.md, секция Versioning в README; git init + push на пользователя (не дела без явного запроса) |
+| дистрибуция | GitHub `wtfsoftware/ui-audit` содержал только старый начальный коммит (нет lib.mjs/тестов/фич) — CI-клоны тянули доисторический инструмент | done: v0.2.0 опубликован в origin/main (commit 4167196); версионирование: `--version`, `toolVersion` в report.json, CHANGELOG.md, секция Versioning в README |
 
 ## Что уже есть (не дублировать)
 
