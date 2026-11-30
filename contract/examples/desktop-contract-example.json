@@ -1,0 +1,47 @@
+{
+  "contractVersion": "1",
+  "tool": "wtf-desktop-ui-audit",
+  "toolVersion": "2.1.0",
+  "outcome": "fail",
+  "counts": { "error": 2, "warn": 1, "fixable": 1 },
+  "findings": [
+    {
+      "key": "70afb17fc41d4886da331035b4167632cbf89d27a2cf2d360cd5b6b571694f9c",
+      "rule": "WFL003",
+      "severity": "error",
+      "message": "btnOk sets Dock=Top after panelOk (already Dock=Fill) is docked first; the panel will be hidden",
+      "helpUrl": null,
+      "loc": { "file": "src/Forms/Main.Designer.cs", "line": 42, "control": "btnOk" },
+      "fixable": true,
+      "fixId": "WFL003",
+      "action": "apply-fix"
+    },
+    {
+      "key": "166fdaed2c215106a6856151e973b17f04f3d963e74e850ba81a22619a85299b",
+      "rule": "L001",
+      "severity": "error",
+      "message": "btnOk overlaps lblTitle by 32px (area 10240)",
+      "helpUrl": null,
+      "loc": { "control": "MainForm/panelOk/btnOk" },
+      "fixable": false,
+      "fixId": null,
+      "action": "manual"
+    },
+    {
+      "key": "d7bbb6aa1f5d47e6ecd23e19817b6386cded8dff89d55373f09ec88b8bb81be0",
+      "rule": "L003",
+      "severity": "warn",
+      "message": "gap of 240px below the last control before the form bottom edge",
+      "helpUrl": null,
+      "loc": { "control": "MainForm/panelOk" },
+      "fixable": false,
+      "fixId": null,
+      "action": "manual"
+    }
+  ],
+  "nextActions": [
+    { "action": "apply-fix", "command": "wtf-desktop-ui-audit fix --diff src/Forms/Main.Designer.cs" },
+    { "action": "manual", "command": null },
+    { "action": "re-pin", "command": "wtf-desktop-ui-audit check <app.dll> --baseline .layoutguard/baseline.json --update-baseline --note \"<why this baseline change is intentional>\"" }
+  ]
+}

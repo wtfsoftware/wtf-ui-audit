@@ -5,6 +5,28 @@ Tool version is stamped into every `report.json` as `toolVersion` and printed by
 directory updates all of them at once; check what a given report was produced
 with via its `toolVersion`.
 
+## 0.10.0 - 2026-12-01
+
+**agent-contract v1** — the shared agent loop contract with the desktop sibling
+[wtf-desktop-ui-audit](https://github.com/wtfsoftware/wtf-desktop-ui-audit)
+(design: `docs/plans/2026-12-01-agent-contract-design.md`, schema carried here
+in `contract/`):
+
+- `report.json` now carries an additive `contract` block: every finding gets a
+  stable `findingKey` (sha256 over `rule|locIdentity|stabilized-message`,
+  digits>=4 collapsed to `#`), normalized severity, `fixable` flag, per-file
+  `nextActions` and an overall `outcome`. MCP `format: "json"` carries the same
+  block. The cross-language key vector is pinned in both suites
+  (`b3820ddc...4c98`), and `contract/examples/` holds fixtures vendored both
+  directions (the desktop example ships real computed keys).
+- Every baseline re-pin appends a JSONL line (timestamp, note, sha256 of the
+  baseline bytes) to `baseline.log` next to the baseline; `--update-baseline`
+  takes `--note "<why>"` (`<none>` when omitted), and the MCP re-pin path
+  requires a note.
+- `$GITHUB_STEP_SUMMARY` (and the action's `note` input) receives a markdown
+  table of the contract findings + fenced contract json, capped at 50 rows
+  with the skip stated; full list stays in report.json.
+
 ## 0.9.0 - 2026-11-30
 
 Renamed to **wtf-web-ui-audit**: the tool family is split by the UI it audits —
