@@ -227,6 +227,11 @@ describe('reports', () => {
     expect(html).toContain('focus unchecked=250');
     expect(buildHtmlReport(report)).not.toContain('focus unchecked');
   });
+  it('html report: shows target-scan truncation instead of hiding it', () => {
+    const html = buildHtmlReport({ ...report, pages: [fakePage({ targetSkipped: 200 })] });
+    expect(html).toContain('targets unchecked=200');
+    expect(buildHtmlReport(report)).not.toContain('targets unchecked');
+  });
 });
 
 describe('normalizeConfig full branch coverage', () => {

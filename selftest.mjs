@@ -5,8 +5,12 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const { PNG } = require('pngjs');
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = path.join(process.env.TEMP || '/tmp', 'ui-audit-selftest');
@@ -21,6 +25,16 @@ const server = http.createServer((req, res) => {
     // never-ending response: the netabort fixture aborts it the way an SPA unmount does
     res.writeHead(200, { 'content-type': 'text/plain' });
     res.flushHeaders();
+    return;
+  }
+  if (reqPath === '/red.png') {
+    const png = new PNG({ width: 64, height: 64 });
+    for (let i = 0; i < 64 * 64; i++) {
+      png.data[i * 4] = 255;
+      png.data[i * 4 + 3] = 255;
+    }
+    res.writeHead(200, { 'content-type': 'image/png' });
+    res.end(PNG.sync.write(png));
     return;
   }
   const file = path.join(here, 'fixtures', reqPath.endsWith('/') ? `${reqPath}index.html` : reqPath);
@@ -466,6 +480,36 @@ const frameMsgs = (readReport('netframe-out').pages[0].consoleErrors ?? []).map(
 check(
   rFrame.status === 1 && frameMsgs.some((m) => m.includes('/missing-frame.html') && m.endsWith('HTTP 404')),
   `404 iframe document is reported with its URL (exit ${rFrame.status}) ${JSON.stringify(frameMsgs)}`,
+);
+
+// ---- target scans cap at 1000 per frame and the overflow stays visible ----
+const mtCfg = mkCfg('mt', {
+  baseUrl: base, viewport: vp, goldenDir: 'mt-goldens', outDir: 'mt-out', checkFocus: false,
+  pages: [{ name: 'many', path: '/manytargets.html' }],
+});
+const rMt = await run(mtCfg);
+const mtPage = readReport('mt-out').pages[0];
+check(
+  rMt.status === 0 && mtPage.targetSkipped === 200,
+  `target scan caps at 1000 per frame and reports the overflow (exit ${rMt.status}) targetSkipped=${mtPage.targetSkipped}`,
+);
+check(
+  /targets unchecked=200/.test(fs.readFileSync(path.join(tmp, 'mt-out', 'report.html'), 'utf8')),
+  'report.html shows how many targets went unchecked',
+);
+
+// ---- shadow-DOM images join the decode pass before the golden is captured ----
+const siCfg = mkCfg('si', {
+  baseUrl: base, viewport: vp, goldenDir: 'si-goldens', outDir: 'si-out', checkFocus: false,
+  pages: [{ name: 'shadowimg', path: '/shadowimg.html' }],
+});
+const rSi = await run(siCfg);
+check(rSi.status === 0, `shadow-root image page audits clean (exit ${rSi.status}) ${rSi.stdout.slice(0, 160)}`);
+const siGold = PNG.sync.read(fs.readFileSync(path.join(tmp, 'si-goldens', `shadowimg@800x600-light.${osT}.png`)));
+const siPx = (800 * 132 + 132) << 2;
+check(
+  siGold.data[siPx] > 200 && siGold.data[siPx + 1] < 60 && siGold.data[siPx + 2] < 60,
+  `golden captured the shadow-root image decoded and painted (rgba=${siGold.data[siPx]},${siGold.data[siPx + 1]},${siGold.data[siPx + 2]})`,
 );
 
 // ---- shadow DOM: heuristics pierce open shadow roots ----

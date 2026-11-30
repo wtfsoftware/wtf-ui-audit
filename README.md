@@ -227,7 +227,10 @@ severity via `rules.net`; `broken-link` (opt-in `checkLinks`); perf budgets
 pierce **open shadow roots** (lit/stencil components are not a blind spot) and run
 in every **iframe** (findings tagged with the frame url). The focus scan covers up
 to 1000 elements per frame; a capped scan reports `focus unchecked=N` instead of
-passing as complete. Deliberate request cancellations (`net::ERR_ABORTED` — an SPA
+passing as complete. The tap-target scans (size and spacing) are capped at 1000
+elements per frame the same way — an uncapped O(n²) spacing scan on a target-heavy
+page would burn the evaluate timeout and turn the whole variant into a page-error;
+a capped scan reports `targets unchecked=N`. Deliberate request cancellations (`net::ERR_ABORTED` — an SPA
 unmounting mid-fetch) are normal teardown and never flagged.
 
 ## Goldens and determinism

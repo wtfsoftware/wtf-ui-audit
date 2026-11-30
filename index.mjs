@@ -124,6 +124,7 @@ function collectHeuristics({ minTapSize, minFontSize, checkOverlap, checkFocus }
   };
   const out = [];
   let focusSkipped = 0;
+  let targetSkipped = 0;
   const de = document.documentElement;
   if (de.scrollWidth > window.innerWidth + 1) {
     const offenders = [];
@@ -178,7 +179,12 @@ function collectHeuristics({ minTapSize, minFontSize, checkOverlap, checkFocus }
   const targetSel = 'a[href],button,input,select,textarea,summary,[role="button"],[role="link"],[role="checkbox"],[role="tab"],[tabindex]:not([tabindex="-1"])';
   if (minTapSize > 0) {
     const targets = [];
+    let tn = 0;
     for (const el of allEls(targetSel)) {
+      // count, do not break (same visibility rule as focus): spacing is O(n^2), so on a
+      // target-heavy page an uncapped scan would burn evaluateTimeoutMs and turn the
+      // whole variant into a page-error
+      if (tn++ >= 1000) continue;
       if (el.disabled || !vis(el)) continue;
       if (el.tagName === 'INPUT' && el.type === 'hidden') continue;
       if (el.tagName === 'A' && getComputedStyle(el).display === 'inline') continue; // WCAG 2.2 inline exception
@@ -204,6 +210,7 @@ function collectHeuristics({ minTapSize, minFontSize, checkOverlap, checkFocus }
         }
       }
     }
+    targetSkipped = Math.max(0, tn - 1000);
   }
   // Focus visibility: only flagged when the browser itself says the ring is
   // visible-focus (after a Tab press) and the style removed it with no
@@ -239,7 +246,7 @@ function collectHeuristics({ minTapSize, minFontSize, checkOverlap, checkFocus }
       }
     }
   }
-  return { findings: out, focusSkipped };
+  return { findings: out, focusSkipped, targetSkipped };
 }
 
 // Paint ignore-rects solid magenta in both images so pixelmatch skips them.
@@ -625,7 +632,15 @@ async function runVariant(v) {
       await withTimeout(
         page.evaluate(async () => {
           await document.fonts.ready;
-          await Promise.all([...document.images].filter((i) => !i.complete).map((i) => i.decode().catch(() => {})));
+          // document.images is light-DOM only: an <img> inside an open shadow root
+          // would decode after the golden is captured, baking a loading hole into it
+          const imgs = [];
+          const walk = (root) => {
+            imgs.push(...root.querySelectorAll('img'));
+            for (const el of root.querySelectorAll('*')) if (el.shadowRoot) walk(el.shadowRoot);
+          };
+          walk(document);
+          await Promise.all(imgs.filter((i) => !i.complete).map((i) => i.decode().catch(() => {})));
         }),
         evMs,
         'fonts/images',
@@ -654,6 +669,7 @@ async function runVariant(v) {
       // findings too; gone/cross-origin frames may throw and are skipped
       const heur = [];
       let focusSkipped = 0;
+      let targetSkipped = 0;
       for (const f of page.frames()) {
         const isMain = f === page.mainFrame();
         let fh;
@@ -664,10 +680,12 @@ async function runVariant(v) {
           continue;
         }
         focusSkipped += fh.focusSkipped;
+        targetSkipped += fh.targetSkipped;
         if (!isMain) for (const h of fh.findings) h.detail = `${h.detail} [iframe ${f.url()}]`;
         heur.push(...fh.findings);
       }
       if (focusSkipped) entry.focusSkipped = focusSkipped;
+      if (targetSkipped) entry.targetSkipped = targetSkipped;
       // clear focus again so no focus ring lands in the golden screenshot
       if (checkFocus) await page.evaluate(() => document.activeElement?.blur?.());
       const perf = await withTimeout(

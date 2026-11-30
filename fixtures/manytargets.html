@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>manytargets fixture</title>
+    <style>
+      body { font-family: Arial, sans-serif; margin: 0; background: #fff; color: #111; }
+      main { padding: 24px; }
+      button { font-size: 14px; padding: 8px 16px; margin: 4px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Hypermarket of controls</h1>
+      <p>The script below generates 1200 tap targets: the scan must cap and say so.</p>
+      <div id="grid"></div>
+    </main>
+    <script>
+      const grid = document.getElementById('grid');
+      for (let i = 0; i < 1200; i++) {
+        const b = document.createElement('button');
+        b.textContent = 'b' + i;
+        grid.appendChild(b);
+      }
+    </script>
+  </body>
+</html>

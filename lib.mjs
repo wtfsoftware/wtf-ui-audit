@@ -525,7 +525,7 @@ export function buildHtmlReport(report) {
       if (p.errorShot) shots.push(`<a href="${encodeURIComponent(p.name)}.error.png">failure screenshot</a>`);
       return `<section class="${bad ? 'fail' : 'pass'}">
 <h2>${escapeHtml(p.name)} — ${p.status === 'error' ? 'ERROR' : bad ? 'FAIL' : 'PASS'}</h2>
-<p>url: <code>${escapeHtml(p.url)}</code> · golden: ${escapeHtml(p.diff.status)} (${(p.diff.ratio * 100).toFixed(3)}%) · new=${p.newFindings} warn=${warn(p.axe) + warn(p.heuristics) + warn(p.consoleErrors)} fixed=${p.baselineFixed}${p.perf ? ` · lcp=${p.perf.lcp ?? '-'}ms ttfb=${p.perf.ttfb ?? '-'}ms load=${p.perf.loadMs ?? '-'}ms cls=${p.perf.cls ?? '-'}` : ''}${p.focusSkipped ? ` · focus unchecked=${p.focusSkipped}` : ''}</p>
+<p>url: <code>${escapeHtml(p.url)}</code> · golden: ${escapeHtml(p.diff.status)} (${(p.diff.ratio * 100).toFixed(3)}%) · new=${p.newFindings} warn=${warn(p.axe) + warn(p.heuristics) + warn(p.consoleErrors)} fixed=${p.baselineFixed}${p.perf ? ` · lcp=${p.perf.lcp ?? '-'}ms ttfb=${p.perf.ttfb ?? '-'}ms load=${p.perf.loadMs ?? '-'}ms cls=${p.perf.cls ?? '-'}` : ''}${p.focusSkipped ? ` · focus unchecked=${p.focusSkipped}` : ''}${p.targetSkipped ? ` · targets unchecked=${p.targetSkipped}` : ''}</p>
 <p>${shots.length ? shots.join(' · ') : 'no screenshot'}</p>
 ${p.error ? `<pre>${escapeHtml(p.error)}</pre>` : ''}
 <ul>${p.axe.map(axeRow).join('')}
