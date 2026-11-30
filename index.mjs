@@ -17,7 +17,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   parseArgs, USAGE, normalizeConfig, variantKey, goldenName, baselineKey,
-  applyBaseline, buildBaseline, resolveSeverity, buildJUnit, buildHtmlReport, buildSarif, ghLines,
+  applyBaseline, buildBaseline, stabilizeNetKey, resolveSeverity, buildJUnit, buildHtmlReport, buildSarif, ghLines,
   extractLinks, scaffoldConfig, parseFailOn, parseCrawl, crawlFrontier, crawlName,
 } from './lib.mjs';
 
@@ -30,7 +30,9 @@ async function waitForUrl(url, child, budgetMs = 30000) {
   const t0 = Date.now();
   for (;;) {
     try {
-      await fetch(url);
+      // per-attempt timeout: a server that accepts TCP but never answers HTTP
+      // would park fetch on the undici default (~300 s) and outrun this budget
+      await fetch(url, { signal: AbortSignal.timeout(2000) });
       return;
     } catch {
       /* not up yet */
@@ -87,8 +89,10 @@ function collectHeuristics({ minTapSize, minFontSize, checkOverlap, checkFocus }
   const vis = (el) => {
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return false;
-    const cs = getComputedStyle(el);
-    return cs.visibility !== 'hidden' && cs.display !== 'none' && parseFloat(cs.opacity) > 0.05;
+    // computed opacity/visibility do not inherit: an ancestor with opacity:0 or
+    // visibility:hidden hides this element but its own style reads fully visible.
+    // checkVisibility (Chromium) walks the chain and also folds in display:none.
+    return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
   };
   const css = (el) => {
     let s = el.tagName.toLowerCase();
@@ -119,6 +123,7 @@ function collectHeuristics({ minTapSize, minFontSize, checkOverlap, checkFocus }
     return false;
   };
   const out = [];
+  let focusSkipped = 0;
   const de = document.documentElement;
   if (de.scrollWidth > window.innerWidth + 1) {
     const offenders = [];
@@ -151,7 +156,9 @@ function collectHeuristics({ minTapSize, minFontSize, checkOverlap, checkFocus }
       if ((cs.overflowX === 'hidden' || cs.overflowX === 'clip') && cs.textOverflow !== 'ellipsis' && el.scrollWidth > el.clientWidth + 1) {
         out.push({ rule: 'clipped-text', selector: css(el), text: txt(el), detail: `axis=x scrollWidth=${el.scrollWidth} clientWidth=${el.clientWidth}` });
       }
-      if ((cs.overflowY === 'hidden' || cs.overflowY === 'clip') && el.scrollHeight > el.clientHeight + 1) {
+      // -webkit-line-clamp is intentional truncation (the ellipsis branch above
+      // has its exception; the box is display:-webkit-box with overflow hidden)
+      if (cs.webkitLineClamp === 'none' && (cs.overflowY === 'hidden' || cs.overflowY === 'clip') && el.scrollHeight > el.clientHeight + 1) {
         out.push({ rule: 'clipped-text', selector: css(el), text: txt(el), detail: `axis=y scrollHeight=${el.scrollHeight} clientHeight=${el.clientHeight}` });
       }
     }
@@ -206,7 +213,9 @@ function collectHeuristics({ minTapSize, minFontSize, checkOverlap, checkFocus }
     const prev = document.activeElement;
     let n = 0;
     for (const el of allEls(targetSel)) {
-      if (n++ >= 150) break;
+      // count, do not break: the overflow goes into focusSkipped so a capped
+      // scan is visible in the report instead of silently partial
+      if (n++ >= 1000) continue;
       if (el.disabled || el.closest('svg') || !vis(el)) continue;
       try {
         el.focus({ preventScroll: true });
@@ -221,6 +230,7 @@ function collectHeuristics({ minTapSize, minFontSize, checkOverlap, checkFocus }
         out.push({ rule: 'focus-invisible', selector: css(el), text: txt(el), detail: ':focus-visible with outline:none and no replacement' });
       }
     }
+    focusSkipped = Math.max(0, n - 1000);
     if (prev && prev.focus) {
       try {
         prev.focus({ preventScroll: true });
@@ -229,7 +239,7 @@ function collectHeuristics({ minTapSize, minFontSize, checkOverlap, checkFocus }
       }
     }
   }
-  return out;
+  return { findings: out, focusSkipped };
 }
 
 // Paint ignore-rects solid magenta in both images so pixelmatch skips them.
@@ -363,7 +373,21 @@ if (args['fail-on'] !== undefined) {
   }
 }
 if (args.validate) {
-  // config-as-contract check without starting a browser
+  // config-as-contract check without starting a browser: files the run would
+  // later exit-2 on (auth state, file-mode page sources) must exist right here
+  const base = cliUrl ?? cfg.baseUrl ?? '';
+  const missing = [];
+  if (cfg.storageState && !fs.existsSync(path.resolve(cfgDir, cfg.storageState)))
+    missing.push(`storageState file not found: ${path.resolve(cfgDir, cfg.storageState)}`);
+  if (!base)
+    for (const p of cfg.pages) {
+      const pf = path.resolve(cfgDir, p.path);
+      if (!fs.existsSync(pf)) missing.push(`page "${p.name}" file not found: ${pf}`);
+    }
+  if (missing.length) {
+    for (const m of missing) console.error(`TOOL ERROR ${ascii(m)}`);
+    process.exit(2);
+  }
   const variantCount = buildVariants(cfg.pages, cfg).length;
   console.log(`VALIDATE ok ${ascii(cfgPath)} - ${cfg.pages.length} page(s), ${variantCount} variant(s); no browser started`);
   process.exit(0);
@@ -489,7 +513,7 @@ async function runVariant(v) {
   const entry = {
     name: v.key, page: v.page.name, url: '', axe: [], heuristics: [], consoleErrors: [],
     perf: null, diff: { status: 'ok', ratio: 0 }, status: 'ok', error: null, errorShot: false,
-    newFindings: 0, baselineFixed: 0,
+    screenshot: false, newFindings: 0, baselineFixed: 0,
   };
   const lines = [];
   const contextErrs = [];
@@ -589,19 +613,28 @@ async function runVariant(v) {
         );
       }
       await page.addStyleTag({ content: '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}' });
-      await page.evaluate(async () => {
-        await document.fonts.ready;
-        await Promise.all([...document.images].filter((i) => !i.complete).map((i) => i.decode().catch(() => {})));
-      });
+      await withTimeout(
+        page.evaluate(async () => {
+          await document.fonts.ready;
+          await Promise.all([...document.images].filter((i) => !i.complete).map((i) => i.decode().catch(() => {})));
+        }),
+        evMs,
+        'fonts/images',
+      );
       await page.addScriptTag({ path: AXE_PATH });
+      const axeExclude = v.page.axeExclude ?? [];
       const axeRes = await withTimeout(
-        page.evaluate(async (tags) => window.axe.run(document, { runOnly: { type: 'tag', values: tags } }), axeTags),
+        page.evaluate(
+          async ({ tags, exclude }) => window.axe.run(exclude.length ? { exclude } : document, { runOnly: { type: 'tag', values: tags } }),
+          { tags: axeTags, exclude: axeExclude },
+        ),
         evMs,
         'axe.run',
       );
       entry.axe = axeRes.violations.map((v) => ({
         id: v.id,
         impact: v.impact ?? 'unknown',
+        helpUrl: v.helpUrl ?? '',
         nodes: v.nodes.map((n) => (Array.isArray(n.target) ? n.target.join(' ') : String(n.target)).slice(0, 120)),
         level: sev(v.id),
       }));
@@ -611,6 +644,7 @@ async function runVariant(v) {
       // audit every frame, not just the main document: iframe content carries real
       // findings too; gone/cross-origin frames may throw and are skipped
       const heur = [];
+      let focusSkipped = 0;
       for (const f of page.frames()) {
         const isMain = f === page.mainFrame();
         let fh;
@@ -620,9 +654,11 @@ async function runVariant(v) {
           if (isMain) throw e;
           continue;
         }
-        if (!isMain) for (const h of fh) h.detail = `${h.detail} [iframe ${f.url()}]`;
-        heur.push(...fh);
+        focusSkipped += fh.focusSkipped;
+        if (!isMain) for (const h of fh.findings) h.detail = `${h.detail} [iframe ${f.url()}]`;
+        heur.push(...fh.findings);
       }
+      if (focusSkipped) entry.focusSkipped = focusSkipped;
       // clear focus again so no focus ring lands in the golden screenshot
       if (checkFocus) await page.evaluate(() => document.activeElement?.blur?.());
       const perf = await withTimeout(
@@ -706,6 +742,7 @@ async function runVariant(v) {
       // addStyleTag CSS above cannot reach (proved red: WAAPI box drifted the golden).
       const shot = await page.screenshot({ type: 'png', animations: 'disabled', caret: 'hide', fullPage: !!v.page.fullPage });
       fs.writeFileSync(path.join(outDir, `${v.key}.current.png`), shot);
+      entry.screenshot = true;
       const rects = [];
       for (const sel of v.page.ignore ?? []) for (const loc of await page.locator(sel).all()) rects.push(await loc.boundingBox());
       const goldenPath = path.join(goldenDir, goldenName(v.key, process.platform));
@@ -774,7 +811,7 @@ async function runVariant(v) {
     const keys = [
       ...entry.axe.filter(isErr).map((x) => baselineKey(v.key, 'axe', x.id)),
       ...entry.heuristics.filter(isErr).map((x) => baselineKey(v.key, 'heur', x.rule)),
-      ...entry.consoleErrors.filter(isErr).map((x) => baselineKey(v.key, 'net', x.message)),
+      ...entry.consoleErrors.filter(isErr).map((x) => baselineKey(v.key, 'net', stabilizeNetKey(x.message))),
     ];
     const applied = applyBaseline(baselineEntries, keys);
     newByKind = { axe: 0, heur: 0, net: 0 };
@@ -853,7 +890,9 @@ try {
     // links round N revealed, until the --crawl budget or a fixed point. Reuses
     // runVariant whole, so discovered pages get goldens/baseline/reports too.
     let roundPages = pages;
-    const doneUrls = new Set(roundPages.map(pageUrl));
+    // every configured page URL counts as done, not just the --pages subset:
+    // otherwise an unselected config page gets re-crawled under a slug name
+    const doneUrls = new Set(cfg.pages.map(pageUrl));
     const takenNames = new Set(cfg.pages.map((p) => p.name));
     let crawlLeft = crawlMax;
     while (roundPages.length) {
@@ -888,7 +927,7 @@ if (args.updateBaseline) {
   for (const p of report.pages) {
     keys.push(...p.axe.filter(isError).map((x) => baselineKey(p.name, 'axe', x.id)));
     keys.push(...p.heuristics.filter(isError).map((x) => baselineKey(p.name, 'heur', x.rule)));
-    keys.push(...p.consoleErrors.filter(isError).map((x) => baselineKey(p.name, 'net', x.message)));
+    keys.push(...p.consoleErrors.filter(isError).map((x) => baselineKey(p.name, 'net', stabilizeNetKey(x.message))));
   }
   fs.writeFileSync(baselinePath, JSON.stringify(buildBaseline(keys), null, 2));
   console.log(`BASELINE updated ${Object.keys(buildBaseline(keys).entries).length} entries -> ${ascii(path.relative(process.cwd(), baselinePath) || baselinePath)}`);

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import {
   parseArgs, normalizeConfig, resolveSeverity, variantKey, goldenName, osTag,
-  baselineKey, applyBaseline, buildBaseline, escapeHtml, buildJUnit, buildHtmlReport, ghLines,
+  baselineKey, applyBaseline, buildBaseline, stabilizeNetKey, escapeHtml, buildJUnit, buildHtmlReport, ghLines,
   USAGE, compileFilters, extractLinks, scaffoldConfig, parseFailOn, FAIL_KINDS, buildSarif,
   ACTION_CMDS, parseCrawl, crawlFrontier, crawlName, MCP_TOOLS, mcpArgv, mcpHandle,
 } from '../lib.mjs';
@@ -99,12 +99,17 @@ describe('baseline ratchet', () => {
   it('buildBaseline counts keys', () => {
     expect(buildBaseline([k('a'), k('a'), k('b')]).entries).toEqual({ [k('a')]: 2, [k('b')]: 1 });
   });
+  it('stabilizeNetKey masks volatile digit runs and keeps HTTP statuses', () => {
+    expect(stabilizeNetKey('GET http://localhost:5173/api/items 500 at 1732000000000')).toBe('GET http://localhost:#/api/items 500 at #');
+    expect(stabilizeNetKey('Failed to load resource: the server responded with a status of 404')).toBe('Failed to load resource: the server responded with a status of 404');
+    expect(stabilizeNetKey('12345678')).toBe('#');
+  });
 });
 
 const fakePage = (over = {}) => ({
   name: 'v1', url: 'http://x', axe: [], heuristics: [], consoleErrors: [],
   perf: null, diff: { status: 'ok', ratio: 0 }, status: 'ok', error: null,
-  newFindings: 0, baselineFixed: 0, ...over,
+  newFindings: 0, baselineFixed: 0, screenshot: true, ...over,
 });
 
 describe('reports', () => {
@@ -133,11 +138,24 @@ describe('reports', () => {
     expect(xml).toContain('axe:color-contrast');
     expect(xml).toContain('heur:bad-status');
     expect(xml).toContain('name="net"');
-    expect(xml).not.toContain('heur:tiny-font');
     expect(xml).toContain('golden:fail');
     expect(xml).toContain('boom &lt;&amp;&quot;&gt;');
     expect(xml.match(/<failure/g)).toHaveLength(4);
-    expect(xml).toMatch(/tests="5" failures="4"/);
+    expect(xml).toMatch(/tests="6" failures="4"/);
+  });
+  it('junit renders warn findings as skipped cases (parity with SARIF warnings)', () => {
+    const xml = buildJUnit(report);
+    expect(xml).toContain('<testcase classname="v1" name="heur:tiny-font"><skipped message="p.b 8px"/></testcase>');
+    // every warn kind keeps its own testcase name: an unnamed skipped case is untraceable
+    const warned = buildJUnit({
+      ...report,
+      pages: [fakePage({
+        axe: [{ id: 'color-contrast', impact: 'serious', nodes: ['p.a'], level: 'warn' }],
+        consoleErrors: [{ message: 'GET /x.png 500', level: 'warn' }],
+      })],
+    });
+    expect(warned).toContain('<testcase classname="v1" name="axe:color-contrast"><skipped message="p.a"/></testcase>');
+    expect(warned).toContain('<testcase classname="v1" name="net"><skipped message="GET /x.png 500"/></testcase>');
   });
   it('junit marks page errors', () => {
     const xml = buildJUnit({ generatedAt: '2026-01-01T00:00:00.000Z', baseUrl: '', pages: [fakePage({ name: 'b', status: 'error', error: 'goto died' })] });
@@ -160,6 +178,24 @@ describe('reports', () => {
     expect(html).toContain('boom &lt;&amp;&quot;&gt;');
     expect(html).toContain('v1.diff.png');
   });
+  it('html report: no current.png link when the variant never captured one', () => {
+    const html = buildHtmlReport({ ...report, pages: [fakePage({ status: 'error', error: 'goto died', screenshot: false })] });
+    expect(html).not.toContain('v1.current.png');
+    expect(html).toContain('v1 — ERROR');
+    expect(html).toContain('no screenshot');
+  });
+  it('html report: axe rule id links to its helpUrl', () => {
+    const html = buildHtmlReport({
+      ...report,
+      pages: [fakePage({ axe: [{ id: 'color-contrast', impact: 'serious', nodes: ['p.a'], level: 'error', helpUrl: 'https://dequeuniversity.com/rules/axe/4.11/color-contrast' }] })],
+    });
+    expect(html).toContain('<a href="https://dequeuniversity.com/rules/axe/4.11/color-contrast">color-contrast</a>');
+  });
+  it('html report: shows focus-scan truncation instead of hiding it', () => {
+    const html = buildHtmlReport({ ...report, pages: [fakePage({ focusSkipped: 250 })] });
+    expect(html).toContain('focus unchecked=250');
+    expect(buildHtmlReport(report)).not.toContain('focus unchecked');
+  });
 });
 
 describe('normalizeConfig full branch coverage', () => {
@@ -180,8 +216,10 @@ describe('normalizeConfig full branch coverage', () => {
     expect(() => normalizeConfig({ pages: [{ name: 'a', path: '/', actions: 'x' }] })).toThrow(/actions must be an array/);
     expect(() => normalizeConfig({ pages: [{ name: 'a', path: '/', actions: ['click'] }] })).toThrow(/action must be an object/);
     expect(() => normalizeConfig({ pages: [{ name: 'a', path: '/', actions: [{ fill: 'x' }] }] })).toThrow(/fill needs a string "text"/);
-    expect(() => normalizeConfig({ pages: [{ name: 'a', path: '/', actions: [{ wait: -5 }] }] })).toThrow(/wait must be a non-negative integer/);
-    expect(() => normalizeConfig({ pages: [{ name: 'a', path: '/', actions: [{ wait: 1.5 }] }] })).toThrow(/wait must be a non-negative integer/);
+    expect(() => normalizeConfig({ pages: [{ name: 'a', path: '/', actions: [{ wait: -5 }] }] })).toThrow(/^config: page a: wait must be an integer 0\.\.120000$/);
+    expect(() => normalizeConfig({ pages: [{ name: 'a', path: '/', actions: [{ wait: 1.5 }] }] })).toThrow(/^config: page a: wait must be an integer 0\.\.120000$/);
+    expect(() => normalizeConfig({ pages: [{ name: 'a', path: '/', actions: [{ wait: 120001 }] }] })).toThrow(/^config: page a: wait must be an integer 0\.\.120000$/);
+    expect(() => normalizeConfig({ pages: [{ name: 'a', path: '/', actions: [{ wait: 120000 }] }] })).not.toThrow();
   });
   it('rejects malformed ignore and per-page viewports', () => {
     expect(() => normalizeConfig({ pages: [{ name: 'a', path: '/', ignore: 'body' }] })).toThrow(/ignore must be an array/);
@@ -216,7 +254,9 @@ describe('normalizeConfig full branch coverage', () => {
     expect(normalizeConfig({ ...base(), actionTimeoutMs: 400 }).actionTimeoutMs).toBe(400);
     expect(normalizeConfig({ ...base(), actionTimeoutMs: 100 }).actionTimeoutMs).toBe(100);
     expect(normalizeConfig({ ...base(), actionTimeoutMs: 120000 }).actionTimeoutMs).toBe(120000);
-    expect(() => normalizeConfig({ ...base(), settleMs: -1 })).toThrow(/settleMs/);
+    expect(() => normalizeConfig({ ...base(), settleMs: -1 })).toThrow(/^config: settleMs must be an integer 0\.\.120000$/);
+    expect(() => normalizeConfig({ ...base(), settleMs: 120001 })).toThrow(/^config: settleMs must be an integer 0\.\.120000$/);
+    expect(normalizeConfig({ ...base(), settleMs: 120000 }).settleMs).toBe(120000);
   });
 });
 
@@ -248,6 +288,7 @@ describe('reports second layer', () => {
     });
     expect(xml).not.toContain('<failure');
     expect(xml).toMatch(/failures="0"/);
+    expect(xml).toContain('<skipped message=');
   });
   it('junit: size-mismatch golden is a failure, ok golden is not', () => {
     const xml = buildJUnit({ generatedAt: '2026-01-01T00:00:00.000Z', baseUrl: '', pages: [page({ name: 's', diff: { status: 'size-mismatch', ratio: 1 } })] });
@@ -385,8 +426,8 @@ describe('mutant killers: action validation', () => {
   it('exact rejection messages', () => {
     expect(() => withActions(['click'])).toThrow(new Error('config: page a: action must be an object, got "click"'));
     expect(() => withActions([{ fill: '#f' }])).toThrow(new Error('config: page a: fill needs a string "text"'));
-    expect(() => withActions([{ wait: 1.5 }])).toThrow(new Error('config: page a: wait must be a non-negative integer'));
-    expect(() => withActions([{ wait: -5 }])).toThrow(new Error('config: page a: wait must be a non-negative integer'));
+    expect(() => withActions([{ wait: 1.5 }])).toThrow(new Error('config: page a: wait must be an integer 0..120000'));
+    expect(() => withActions([{ wait: -5 }])).toThrow(new Error('config: page a: wait must be an integer 0..120000'));
   });
 });
 
@@ -443,6 +484,9 @@ describe('mutant killers: accepted boundaries', () => {
     expect(() => normalizeConfig({ pages: [{ name: 'a' }] })).toThrow(new Error('config: page a needs a "path"'));
     expect(() => normalizeConfig({ pages: [{ name: 'a', path: '/', ignore: 'body' }] })).toThrow(new Error('config: page a: ignore must be an array of CSS selectors'));
     expect(() => normalizeConfig({ pages: [{ name: 'a', path: '/', ignore: ['body', 3] }] })).toThrow(/^config: page a: ignore must be an array of CSS selectors$/);
+    expect(() => normalizeConfig({ pages: [{ name: 'a', path: '/', axeExclude: 'body' }] })).toThrow(new Error('config: page a: axeExclude must be an array of CSS selectors'));
+    expect(() => normalizeConfig({ pages: [{ name: 'a', path: '/', axeExclude: ['#w', 3] }] })).toThrow(/^config: page a: axeExclude must be an array of CSS selectors$/);
+    expect(normalizeConfig({ pages: [{ name: 'a', path: '/', axeExclude: ['#widget'] }] }).pages[0].axeExclude).toEqual(['#widget']);
   });
 });
 
@@ -456,7 +500,7 @@ describe('mutant killers: baseline equality edge', () => {
 
 describe('mutant killers: report content', () => {
   const mk = (over) => ({ generatedAt: '2026-01-01T00:00:00.000Z', baseUrl: 'http://b', pages: [fakePage(over)] });
-  it('junit: prefixes, ; join, suite counts, warn excluded, no template junk', () => {
+  it('junit: prefixes, ; join, suite counts, warn skipped, no template junk', () => {
     const xml = buildJUnit(mk({
       name: 'v',
       axe: [{ id: 'c1', impact: 'serious', nodes: ['n1', 'n2'] }],
@@ -467,9 +511,9 @@ describe('mutant killers: report content', () => {
     expect(xml).toContain('n1 ; n2');
     expect(xml).toContain('name="heur:tiny-font"');
     expect(xml).toContain('#t 10px');
-    expect(xml).not.toContain('warn-meh');
-    expect(xml).toContain('tests="3" failures="2"');
-    expect(xml).toContain('<testsuites name="wtf-ui-audit" tests="3" failures="2">');
+    expect(xml).toContain('<skipped message="warn-meh"/>');
+    expect(xml).toContain('tests="4" failures="2"');
+    expect(xml).toContain('<testsuites name="wtf-ui-audit" tests="4" failures="2">');
     expect(xml).not.toContain('Stryker was here');
   });
   it('junit: golden fail message with ratio; control chars stripped', () => {
@@ -703,7 +747,7 @@ describe('strict config keys and knob types', () => {
   });
   it('every declared key with a valid value passes (kills allow-list string mutants)', () => {
     expect(() => normalizeConfig({
-      baseUrl: 'http://x', pages: [{ name: 'a', path: '/', viewports: [{ width: 120, height: 120 }], colorScheme: 'dark', reducedMotion: true, actions: [{ wait: 0 }], ignore: ['c'] }],
+      baseUrl: 'http://x', pages: [{ name: 'a', path: '/', viewports: [{ width: 120, height: 120 }], colorScheme: 'dark', reducedMotion: true, actions: [{ wait: 0 }], ignore: ['c'], axeExclude: ['#w'] }],
       viewports: [{ width: 300, height: 300 }], colorScheme: 'no-preference', reducedMotion: false,
       outDir: 'o', goldenDir: 'g', baseline: 'b', storageState: 's.json',
       rules: { '*': 'off' }, ignoreRules: ['x'], ignoreConsole: ['a.*'], ignoreRequests: ['b'],
@@ -907,13 +951,15 @@ describe('MCP: tool surface', () => {
   });
   it('maps args to CLI argv in flag order', () => {
     expect(
-      mcpArgv('ui_audit_run', { url: 'http://x', pages: 'a,b', serve: 'npm run dev', failOn: 'axe', crawl: 5, update: true, updateBaseline: true, config: 'c.json' }),
-    ).toEqual(['--config', 'c.json', 'http://x', '--pages', 'a,b', '--serve', 'npm run dev', '--fail-on', 'axe', '--crawl', '5', '--update', '--update-baseline']);
+      mcpArgv('ui_audit_run', { url: 'http://x', pages: 'a,b', serve: 'npm run dev', failOn: 'axe', crawl: 5, out: 'r', concurrency: 4, update: true, updateBaseline: true, config: 'c.json' }),
+    ).toEqual(['--config', 'c.json', 'http://x', '--pages', 'a,b', '--serve', 'npm run dev', '--fail-on', 'axe', '--crawl', '5', '--out', 'r', '--concurrency', '4', '--update', '--update-baseline']);
   });
   it('validate tool takes only config; unknown tool args are a phantom-control error', () => {
     expect(mcpArgv('ui_audit_validate', { config: 'c.json' })).toEqual(['--config', 'c.json', '--validate']);
     expect(() => mcpArgv('ui_audit_validate', { url: 'http://x' })).toThrow('unknown argument "url" for ui_audit_validate');
     expect(() => mcpArgv('ui_audit_run', { nope: 1 })).toThrow('unknown argument "nope" for ui_audit_run');
+    // audits always run headless: a headless flag would be a phantom control
+    expect(() => mcpArgv('ui_audit_run', { headless: true })).toThrow('unknown argument "headless" for ui_audit_run');
   });
   it('undefined args mean zero extra flags', () => {
     expect(mcpArgv('ui_audit_run', undefined)).toEqual([]);
@@ -1014,6 +1060,8 @@ describe('MCP contract pins', () => {
             serve: { type: 'string', description: 'Command that starts the dev/preview server to audit' },
             failOn: { type: 'string', description: 'Comma-separated kinds that can fail the run: axe|heur|net|golden|page' },
             crawl: { type: 'integer', description: 'Also audit same-origin links found on the pages (1..200)', minimum: 1, maximum: 200 },
+            out: { type: 'string', description: 'Directory for the report and screenshots (default: outDir from config)' },
+            concurrency: { type: 'integer', description: 'Browser contexts in parallel (1..8)', minimum: 1, maximum: 8 },
             update: { type: 'boolean', description: 'Re-pin golden screenshots (intentional redesign only)' },
             updateBaseline: { type: 'boolean', description: 'Pin current findings as the baseline ratchet' },
           },

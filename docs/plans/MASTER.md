@@ -123,6 +123,57 @@ argos-ci.com/docs+self-hosting оговорка, pricing Hobby/Pro.
 | package.json | `"license": "MIT"` при отсутствии файла LICENSE | S | done 0.5.0: LICENSE (MIT, wtfsoftware) |
 | npm publish | MASTER #12 незакрыт; предпосылка внешнего спроса проверяется убивающим тестом из раздела «Стратегия и спрос» | S (за пользователем аккаунт) | open; имя пакета готово: `wtf-ui-audit` (bin `wtf-ui-audit`) |
 
+### Ревью v0.6.0 — второй проход (2026-11-30): новые области улучшения
+
+Гейты на момент ревью: vitest 145/145, полный e2e selftest зелёный (HEAD после v0.6.0 — только docs-коммиты).
+Все строки раздела закрыты 2026-11-30: vitest 150/150, Stryker 100.00 (0 выживших, 3 timeout-килла), полный e2e selftest зелёный.
+
+**Ложные срабатывания эвристик (красное живьём, фикстура file-mode: краснеет на правильном коде)**
+
+| Источник | Описание | Оценка | Статус |
+|---|---|---|---|
+| index.mjs:154 | **F1: `clipped-text` ложно срабатывает на `-webkit-line-clamp`.** Карточка с clamp в 2 строки (`display:-webkit-box; overflow:hidden`) — штатный паттерн, а y-ветка не имеет исключения для намеренной обрезки (x-ветка имеет ellipsis). Red-proof: fixture `.clamp` → `clipped-text axis=y scrollHeight=90 clientHeight=36`, exit 1. Фикс: `cs.webkitLineClamp !== 'none'` = намеренно, как ellipsis | S | done: `webkitLineClamp === 'none'` guard; e2e-пинь `fixtures/clamp.html` → exit 0, «F1: -webkit-line-clamp is not clipped-text» |
+| index.mjs:87-92 | **F2: `vis()` не видит `opacity:0` у предка.** Проверятся только own-opacity элемента (computed-стиль не наследует opacity) → закрытая оверлей-модалка/тост с `opacity:0` продолжает аудироваться: Red-proof: `.faded{opacity:0}` → `tiny-font p.small`, exit 1. Фикс: `el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })` (Chromium-supported) вместо ручной проверки | S | done: `checkVisibility({checkOpacity,checkVisibilityCSS})` + rect-проверка; e2e-пинь тот же фикстура `clamp.html`, «F2: 8px text under an opacity:0 ancestor is not audited» |
+
+**Класс hang/leak (тот же класс, что уже чинили дважды: 0.4.3 kill-group, SIGINT 0.5.0)**
+
+| Источник | Описание | Оценка | Статус |
+|---|---|---|---|
+| index.mjs:29-42 | **D3: `waitForUrl` без per-attempt таймаута.** `fetch(url)` ждёт заголовки по default undici (~300 с); сервер, который TCP принимает, но HTTP не отвечает, вешает прогон дальше собственного 30-с бюджета (проверено живьём: `--serve` на TCP-sink — на 50-й секунде процесс жив, вывода нет; бюджетное сообщение «did not come up» недостижимо). Фикс: `fetch(url, { signal: AbortSignal.timeout(2000) })` в цикле | S | done: per-attempt `AbortSignal.timeout(2000)`; e2e-пинь TCP-sink: exit 2 + «did not come up within 30000ms» за 32 с |
+| index.mjs:592-595 | **D4: единственный необёрнутый `page.evaluate`.** Ожидание `document.fonts.ready` + `image.decode()` не под `withTimeout`, в отличие от axe/perf/heuristics-оценок (рядом 577/597/618/628 все обёрнуты) → подвешенный ресурс, начатый после load (lazy-картинка JS-ом, action-ом), вешает вариант навсегда; common-кейс (шрифт в начальной отрисовке) спасает только goto-таймаут. Фикс: обернуть в `withTimeout(…, evMs, 'fonts/images')` | S | done: `withTimeout(…, evMs, 'fonts/images')` — все evaluate под бюджетом |
+| mcp-server.mjs:23 | **D5: MCP-таймаут 10 мин убивает index.mjs `SIGKILL`-ом — `--serve`-дерево выживает.** `finally`/SIGINT-хендлер с `killTree` при SIGKILL не исполняются; serve на Windows — `shell:true` без detached (дерево детей), на POSIX — detached-группа: и то, и другое остаётся держать порт, следующий прогон через MCP падает на занятом порту. Фикс: spawn index.mjs detached + при таймауте group-kill (POSIX) / `taskkill /T` (win) | M | done: detached (POSIX) + `killTree` (`taskkill /T /F` / group SIGKILL) при таймауте; `UI_AUDIT_MCP_TIMEOUT_MS` переопределяет бюджет; задокументировано в README |
+
+**Контрактность/консистентность (дёшево)**
+
+| Источник | Описание | Оценка | Статус |
+|---|---|---|---|
+| index.mjs:365-370 vs 444 | `--validate` объявлен «конфиг-как-контракт без браузера», но не проверяет существование `storageState`-файла (рантайм на этом exit 2) и существование file-mode `path` страниц — CI-гейт пропускает обе поломки до полного прогона | S | done: exit 2 на отсутствующие storageState и file-mode page файлы; 2 e2e-пина |
+| index.mjs:856 | `--crawl` + `--pages` подмножество: `doneUrls` строится из отфильтрованных страниц → URL невыбранной конфигурационной страницы открывается кроулем и аудируется повторно под slug-именем (два golden-ключа на один URL, двойная работа) | S | done: `doneUrls` из всех `cfg.pages`; e2e-пинь `--pages seed --crawl 10` — crawl-c не заходит под slug |
+| index.mjs:867, lib.mjs:189-211 | Имена crawl-страниц (slug + `-N` при коллизии) зависят от порядка обнаружения → после правки сайта базовое имя может сменить URL: golden/baseline-ключи кроула дрейфуют молча. Минимум — задокументировать; лучше — суффикс из короткого хэша URL | S-M | done (docs): строка «Crawled page names are route slugs…» в README Known limitations; хэш-суффикс не введён (ломал бы уже закреплённые ключи, обратная совместимость дороже) |
+| index.mjs:777 | Baseline-ключ net-находки = полное сообщение: консольные ошибки с таймстампами/портами/ID непиннаблы — каждый прогон «new», ratchet для net бесполезен. Варианты: нормализация цифр (`\d+` → `#`) в ключе или честная строка в README Known limitations | S | done: `stabilizeNetKey` (цифровые прогоны >=4 → `#`, HTTP-статусы сохраняются), оба call-site + юнит-пини + README limitation |
+| index.mjs:209 | `focus-invisible` обрывается на 150 целях по DOM-порядку без какой-либо пометки: на странице с 300 контролами покрытие сканом зависит от порядка и молча неполное. Помечать truncation находкой/полем отчёта или поднять кап | S | done: кап 150→1000, переполнение → `focusSkipped` в report.json + `focus unchecked=N` в HTML; e2e `manyfocus.html` (1005 целей → skipped 5) |
+| lib.mjs:468 | report.html безусловно линкует `<variant>.current.png`, которого нет, если вариант упал до съёмки — битая ссылка ровно на error-страницах, ради триажа которых HTML и открыт | S | done: флаг `screenshot` на странице, HTML линкует только снятое, иначе «no screenshot»; юнит- и e2e-пини |
+| lib.mjs:404-406 vs 430-433 | JUnit исключает warn-находки, SARIF отдаёт их `level: warning` — форматы расходятся; задокументировать выбор или давать warn как `<skipped/>` | S | done: warn → `<testcase><skipped/>` с именем по kind (axe:/heur:/net), считаются в `tests`; юнит-пини (мутанты имён убиты) |
+| lib.mjs:499-519 | MCP `ui_audit_run` беднее CLI: нет `out`, `concurrency`, `headless` (агент не может ни ускорить параллелью, ни положить отчёт куда нужно) | S | done: `out` + `concurrency` добавлены; `headless` отказ — аудит всегда headless (launchBrowser), флаг влияет только на capture-login → phantom control; пин-тест на отказ |
+| lib.mjs:116, 294 | `actions.wait` и `settleMs` — не negative int без верхней границы: self-hang на произвольное число секунд, а через MCP (`--serve`) усиливается в D5-утечку; ограничить сверху (как `actionTimeoutMs` 100..120000) | S | done: integer 0..120000 с точными сообщениями; юнит-пини |
+| .github/workflows/ci.yml | Нет `concurrency` (старые прогоны PR жрут раннеры) и `timeout-minutes` (зависший selftest = до 6 ч на job); Stryker-job то же самое | S | done: workflow concurrency + cancel-in-progress; timeout-minutes 30/45; YAML провалидирован |
+
+**Возможности развития (продукт)**
+
+| Идея | Обоснование | Оценка | Статус |
+|---|---|---|---|
+| Composite GitHub Action (`action.yml`, `uses: wtfsoftware/wtf-ui-audit@vX`) | Сейчас CI-wiring в README/скилле = clone + npm ci + run вручную; у Argos/Chromatic подключение в один шаг — для launch-эксперимента из раздела «Стратегия и спрос» это самая дешёвая Removal of friction внешнего трека | M | done: `action.yml` (composite, inputs→env без инъекции, `npm ci --omit=dev --prefix $GITHUB_ACTION_PATH`); секция GitHub Actions в README (пример через `@main` + комментарий про пин тега) |
+| `axeExclude: [css]` на страницу | Для golden есть `ignore`-маски, для axe — нет: third-party виджет с чужими нарушениями глушится только вырубкой правила целиком (global). Нужна page-ключ exclusion в `axe.run({ exclude })` | M | done: page-ключ `axeExclude` (валидация массива строк, exit 2 иначе) + `axe.run({exclude})`; e2e `widget.html` — без исключения exit 1, с `["#widget"]` exit 0 |
+| Ссылки axe-правил на help-страницы в report.html | HTML-репорт — человеческий триаж; сейчас только id+impact, объяснение правила ищется руками. axe несёт `helpUrl` на каждой violation — добавить `<a>` | S | done: `helpUrl` в entry.axe, id линкуется в HTML; юнит- и e2e-пини |
+| checkLinks + localStorage-токены | GET линков берёт cookies контекста, но SPA с Bearer-токеном в localStorage читаются неаутентифицированно (302→login→200 или 401); честная строка в Known limitations (в заголовок fetch токен извне не засунуть честно) | S docs | done: строка в README Known limitations; формулировка про «localStorage ride along» в checkLinks исправлена на честную (только cookies) |
+
+**Приоритетная очередь этого прохода**
+
+1. F1 + F2 (S, живые ложные срабатывания — гейт краснеет на корректном UI; line-clamp и opacity-оверлеи ubiquitous; DrumTech-гриды под угрозой).
+2. D3 + D4 + D5 (S+S+M, hang/leak на флагманском пути `--serve`/MCP).
+3. Пакет контрактности (S-строки выше) + CI hygiene — одним чистым коммитом-пачкой.
+4. Продуктовые M-строки (GitHub Action, `axeExclude`) — по явному решению, как принятое правило для L.
+
 ### Приоритетная очередь
 
 1. D1 + D2 + строгие ключи конфига + LICENSE (все S, активные дефекты). — done 0.5.0
@@ -203,7 +254,7 @@ axe WCAG; bad-status + 4xx/5xx subresources; page-overflow-x / clipped-text (о�
 матрица вариантов; golden-diff с ignore и OS-ключом + side-by-side diff при
 size-mismatch; auth через `storageState` + `--capture-login`; baseline-ratchet
 (error-only); `--fail-on` / `--validate`; html/junit/gh-репорты + SARIF; строгий
-CLI и закрытая поверхность конфига; unit-тесты (103) + мут-гейт Stryker в CI +
+CLI и закрытая поверхность конфига; unit-тесты (145) + мут-гейт Stryker в CI +
 e2e selftest с red-proof.
 
 ## Итог: разумный максимум достигнут (v0.4.3, 2026-11-29)

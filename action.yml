@@ -1,0 +1,71 @@
+name: wtf-ui-audit
+description: >-
+  Headless UI quality gate: axe WCAG 2.2 AA, layout heuristics, golden screenshot
+  regression, perf budgets, broken links. Runs against a live URL or your config file.
+author: wtf-ui-audit
+inputs:
+  config:
+    description: Path to ui-audit.config.json, relative to the workspace root. Ignored when url is set.
+    default: ui-audit.config.json
+  url:
+    description: Zero-config mode - audit this URL (and "/" on it) instead of a config file.
+    default: ''
+  serve:
+    description: Shell command that starts the app under audit; the gate waits for the URL to answer.
+    default: ''
+  pages:
+    description: 'Comma-separated page names to audit (default: all configured pages).'
+    default: ''
+  fail-on:
+    description: Only these finding kinds fail the gate (all|axe|heur|net|golden|perf|page, comma list).
+    default: ''
+  crawl:
+    description: Crawl budget N (1..200) - also audit same-origin links discovered during the run.
+    default: ''
+  out:
+    description: 'Report directory (default: outDir from config, else ui-audit-report).'
+    default: ''
+  concurrency:
+    description: 'Parallel browser contexts, 1..8 (default: concurrency from config).'
+    default: ''
+  update:
+    description: "'true' re-pins golden screenshots from this run (intentional redesign only)."
+    default: 'false'
+  update-baseline:
+    description: "'true' pins the current findings into the baseline file (ratchet reset)."
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Install the audit CLI
+      # prod deps only (playwright-core, axe-core, pixelmatch, pngjs); the action
+      # checkout is the install target, the repo under audit stays untouched
+      run: npm ci --omit=dev --prefix "$GITHUB_ACTION_PATH"
+      shell: bash
+    - name: Run the audit
+      # inputs reach the script only through env: ${ ... }} interpolation inside
+      # run: would let an input value inject shell code
+      env:
+        UA_CONFIG: ${{ inputs.config }}
+        UA_URL: ${{ inputs.url }}
+        UA_SERVE: ${{ inputs.serve }}
+        UA_PAGES: ${{ inputs.pages }}
+        UA_FAIL_ON: ${{ inputs.fail-on }}
+        UA_CRAWL: ${{ inputs.crawl }}
+        UA_OUT: ${{ inputs.out }}
+        UA_CONCURRENCY: ${{ inputs.concurrency }}
+        UA_UPDATE: ${{ inputs.update }}
+        UA_UPDATE_BASELINE: ${{ inputs.update-baseline }}
+      run: |
+        args=()
+        if [ -n "$UA_URL" ]; then args+=("$UA_URL"); else args+=(--config "$UA_CONFIG"); fi
+        if [ -n "$UA_SERVE" ]; then args+=(--serve "$UA_SERVE"); fi
+        if [ -n "$UA_PAGES" ]; then args+=(--pages "$UA_PAGES"); fi
+        if [ -n "$UA_FAIL_ON" ]; then args+=(--fail-on "$UA_FAIL_ON"); fi
+        if [ -n "$UA_CRAWL" ]; then args+=(--crawl "$UA_CRAWL"); fi
+        if [ -n "$UA_OUT" ]; then args+=(--out "$UA_OUT"); fi
+        if [ -n "$UA_CONCURRENCY" ]; then args+=(--concurrency "$UA_CONCURRENCY"); fi
+        if [ "$UA_UPDATE" = "true" ]; then args+=(--update); fi
+        if [ "$UA_UPDATE_BASELINE" = "true" ]; then args+=(--update-baseline); fi
+        node "$GITHUB_ACTION_PATH/index.mjs" "${args[@]}"
+      shell: bash

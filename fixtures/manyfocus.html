@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>many focus targets</title>
+    <style>
+      body { font-family: Arial, sans-serif; margin: 0; background: #fff; color: #111; }
+      main { padding: 24px; }
+      button { width: 30px; height: 30px; margin: 3px; font-size: 16px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Focus scan cap</h1>
+      <div id="grid"></div>
+      <script>
+        // 1005 keyboard targets: the scan caps at 1000 and must report the 5 it skipped
+        const grid = document.getElementById('grid');
+        for (let i = 0; i < 1005; i++) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.setAttribute('aria-label', 'cell ' + i);
+          grid.appendChild(b);
+        }
+      </script>
+    </main>
+  </body>
+</html>

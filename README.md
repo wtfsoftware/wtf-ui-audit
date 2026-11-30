@@ -87,6 +87,9 @@ npm yet (account pending) — clone or `npx github:wtfsoftware/wtf-ui-audit`.
 - `ignore` — CSS selectors masked (painted over) in the golden diff. The mask follows
   the element's *current* bounding box: if it moves, the diff at its new location is
   no longer masked (known trade-off of region masks).
+- `axeExclude` (page key) — CSS selectors of third-party subtrees (embeds, badges, chat
+  widgets) excluded from the axe run; the rest of the page stays audited. A non-array
+  value is a config error (exit 2), never a silently dropped control.
 - `rules` sets severity per rule id (`off` | `warn` | `error`, `"*"` wildcard,
   default error). Warn findings are reported but exit 0. Legacy `ignoreRules: [id]`
   still works (maps to `off`).
@@ -99,12 +102,11 @@ npm yet (account pending) — clone or `npx github:wtfsoftware/wtf-ui-audit`.
   `unmeasurable` finding rather than a fake 0.
 - `checkLinks` (default `false`) — GET every same-origin `<a href>` (hash stripped,
   deduped, capped at `maxLinks`, default 30) and report `status >= 400` as
-  `broken-link`. Cookies and localStorage from the audited context (including a
-  captured login state) ride along, so protected routes are not read as 401.
-  Off by default: a client-routed SPA behind a history-fallback dev
-  server answers 200 for everything, so the check pays off on static exports and
-  SSR/multi-page routes. Never fetches off-origin or non-http links, so it is safe
-  offline.
+  `broken-link`. Cookies from the audited context (including a captured login state)
+  ride along, so cookie-authenticated routes are not read as 401. Off by default: a
+  client-routed SPA behind a history-fallback dev server answers 200 for everything,
+  so the check pays off on static exports and SSR/multi-page routes. Never fetches
+  off-origin or non-http links, so it is safe offline.
 - `storageState` — path (relative to the config) to a Playwright storage state
   (cookies + localStorage) applied to every audited context, so pages behind a
   login pass the gate. Create it with `--capture-login`; a configured path that
@@ -134,7 +136,7 @@ node ../wtf-ui-audit/index.mjs --base-url http://h     # overrides config baseUr
 node ../wtf-ui-audit/index.mjs --out dir --concurrency 4
 node ../wtf-ui-audit/index.mjs --fail-on axe,net     # only listed kinds can fail the run
 node ../wtf-ui-audit/index.mjs --crawl 20            # also audit same-origin links found on the pages
-node ../wtf-ui-audit/index.mjs --validate            # validate config, count variants, no browser
+node ../wtf-ui-audit/index.mjs --validate            # validate config (incl. referenced files), no browser
 node ../wtf-ui-audit/index.mjs --version               # print tool version
 node ../wtf-ui-audit/index.mjs --capture-login /login   # log in once, save storage state
 node ../wtf-ui-audit/index.mjs --capture-login http://localhost:3000/login --serve "npm run dev"
@@ -146,7 +148,8 @@ with different values is an error).
 `--fail-on <categories>` (comma-separated `axe|heur|net|golden|page`) restricts which
 kinds can flip the exit code — e.g. `--fail-on axe,golden` gates contrast and pixels
 while a team burns down console noise. `report.json`'s `newFindings` reports the gated
-number, so the report always matches the verdict. `--validate` resolves the config and
+number, so the report always matches the verdict. `--validate` resolves the config,
+checks that a configured `storageState` file and every file-mode page source exist, and
 prints the page/variant counts without starting a browser — a cheap CI check that the
 config itself is a contract, not a runtime surprise.
 
@@ -173,6 +176,11 @@ goldens resolve like a local run. Register it in any MCP client:
 ```jsonc
 { "mcpServers": { "wtf-ui-audit": { "command": "node", "args": ["../wtf-ui-audit/mcp-server.mjs"] } } }
 ```
+
+A tool call spawns the CLI as a child and kills its whole process tree after
+`UI_AUDIT_MCP_TIMEOUT_MS` (default 600000) — a wedged audit cannot hold the server.
+The audit always runs headless (`--headless` only affects `--capture-login`), so the
+tool surface carries no headless knob.
 
 `--capture-login <url|path>` opens the page in a **visible** browser so you can log
 in by hand, then saves the resulting cookies/localStorage to the config's
@@ -215,7 +223,9 @@ hit-testing); console/page errors, failed requests and **4xx/5xx subresources**
 severity via `rules.net`; `broken-link` (opt-in `checkLinks`); perf budgets
 (`lcpMs`, `ttfbMs`, `loadMs`, `cls`); golden screenshot diff. Layout heuristics
 pierce **open shadow roots** (lit/stencil components are not a blind spot) and run
-in every **iframe** (findings tagged with the frame url).
+in every **iframe** (findings tagged with the frame url). The focus scan covers up
+to 1000 elements per frame; a capped scan reports `focus unchecked=N` instead of
+passing as complete.
 
 ## Goldens and determinism
 
@@ -244,9 +254,11 @@ back). Warn-severity findings never enter the baseline.
 
 ## Reports and CI
 
-`<outDir>/report.json` (full detail, UTF-8), `report.html` (self-contained page
-with screenshots and diff overlay), `report.junit.xml` (one testcase per finding +
-golden check). A page that errors mid-run also saves `<variant>.error.png`
+`<outDir>/report.json` (full detail, UTF-8), `report.html` (self-contained page; a
+screenshot is linked only when it was actually captured — a page that died before the
+shot reads `no screenshot` — and each axe rule id links to its help page),
+`report.junit.xml` (one testcase per finding + golden check; warn findings render as
+skipped cases). A page that errors mid-run also saves `<variant>.error.png`
 (`errorShot: true` in the report, linked from the HTML). A `size-mismatch` golden
 diff saves a side-by-side `golden | current` composite as `<variant>.diff.png`
 for triage. With `GITHUB_ACTIONS` set, error-level findings are additionally
@@ -257,6 +269,24 @@ Exit codes: **0** clean (or only warn findings, or findings outside `--fail-on`)
 **1** findings, **2** tool error, **130** interrupted (Ctrl+C kills the browser and
 the `--serve` child before exiting).
 Console output is ASCII-only (cp1251 safe).
+
+## GitHub Actions
+
+One composite action wraps the CLI for CI:
+
+```yaml
+- uses: wtfsoftware/wtf-ui-audit@main # floats on main; pin a release tag (vX.Y.Z) in real pipelines
+  with:
+    serve: npm run preview            # boots the app; the gate waits for the URL to answer
+    config: ui-audit.config.json      # or: url: http://localhost:4173 for zero-config
+```
+
+The action runs `npm ci --omit=dev` inside its own checkout — the audited project is
+untouched. Runner images ship Chrome, so no browser install step is needed (if you
+want the bundled chromium instead, run `npx playwright-core install chromium` in a
+step before). Findings appear as `::error` annotations, and `report.json` /
+`report.html` land in the audited workspace under `outDir`, ready for an artifact
+upload step. Goldens live in the audited repo; a golden diff fails the step.
 
 ## Development
 
@@ -278,5 +308,14 @@ auto-detection — plus the Stryker mutation gate as a separate job.
 - Region masks follow current bounding boxes (see `ignore` above).
 - `checkLinks` needs the server to answer dead routes with a real 4xx; a dev
   server with history fallback answers 200 for everything.
+- `checkLinks` fetches as a plain Node GET: cookies ride, localStorage does not. A route
+  guarded by a client-read token (Authorization header built in JS) can read as
+  logged-out and report `broken-link` where the browser would render fine.
+- Crawled page names are route slugs deduped against the pages of the run at discovery
+  time: adding a config page can change a discovered page's slug and orphan its golden
+  (it is re-created on the next `--update`).
+- Net baseline keys normalize digit runs of 4+ (`stabilizeNetKey`) so volatile ports and
+  timestamps stop re-flagging; the trade-off is that two genuinely different errors
+  differing only in a long number share one baseline slot.
 - `minimatch` advisory (GHSA-g3hv-75wg-m249) in the dev-only stryker chain has no
   upstream fix; not shipped, globs are local-only.

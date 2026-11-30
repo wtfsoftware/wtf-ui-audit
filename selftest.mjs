@@ -516,6 +516,19 @@ const noBaseCfg = mkCfg('crawlnb', { viewport: vp, goldenDir: 'cnb-goldens', out
 const rCrawlNb = await run(noBaseCfg, ['--crawl', '5']);
 check(rCrawlNb.status === 2 && /needs an http\(s\) base url/.test(rCrawlNb.stderr), '--crawl without an http(s) baseUrl is a tool error');
 
+// ---- --pages subset + --crawl: an unselected config page must not be
+// re-audited under a slug name (doneUrls covers every configured page URL) ----
+const subCfg = mkCfg('sub', {
+  baseUrl: base, viewport: vp, goldenDir: 'sub-goldens', outDir: 'sub-out',
+  pages: [{ name: 'seed', path: '/crawl-a.html' }, { name: 'other', path: '/crawl-c.html' }],
+});
+const rSub = await run(subCfg, ['--pages', 'seed', '--crawl', '10']);
+const subNames = readReport('sub-out').pages.map((p) => p.name);
+check(
+  rSub.status === 0 && !subNames.some((n) => n.startsWith('crawl-c.html@')),
+  `config page unselected via --pages is not crawled in under a slug (got ${subNames.join(',')})`,
+);
+
 // ---- page fullPage: scroll pass materializes lazy content, capture spans the document ----
 const pngSize = (f) => {
   const b = fs.readFileSync(f);
@@ -537,6 +550,70 @@ check(fpShot.h > 2000 && fpShot.w === 800, `fullPage screenshot spans the whole 
 const rFp2 = await run(fpCfg);
 const fpPage2 = readReport('fp-out').pages[0];
 check(rFp2.status === 1 && fpPage2.diff.status === 'ok', `fullPage capture is deterministic across runs (got ${fpPage2.diff.status})`);
+
+// ---- F1/F2 red proof (second-pass review): intentional clamp and hidden
+// overlay must read as clean, not as clipped-text/tiny-font ----
+const edgeCfg = mkCfg('edge', { baseUrl: base, viewport: vp, goldenDir: 'edge-goldens', outDir: 'edge-out', pages: [{ name: 'edge', path: '/clamp.html' }] });
+const rEdge = await run(edgeCfg);
+const edgePage = readReport('edge-out').pages[0];
+check(rEdge.status === 0, `clamp + opacity:0 page passes (exit ${rEdge.status}) ${JSON.stringify((edgePage.heuristics ?? []).map((h) => h.rule))}`);
+check(!(edgePage.heuristics ?? []).some((h) => h.rule === 'clipped-text'), 'F1: -webkit-line-clamp is not clipped-text');
+check(!(edgePage.heuristics ?? []).some((h) => h.rule === 'tiny-font'), 'F2: 8px text under an opacity:0 ancestor is not audited');
+
+// ---- axeExclude: page-level exclusion silences a third-party widget only ----
+const w1Cfg = mkCfg('widget-off', { baseUrl: base, viewport: vp, goldenDir: 'w1-goldens', outDir: 'w1-out', pages: [{ name: 'w', path: '/widget.html' }] });
+const rW1 = await run(w1Cfg);
+const w1 = readReport('w1-out').pages[0];
+check(rW1.status === 1 && w1.axe.some((a) => a.id === 'color-contrast'), `widget violation fails the gate without exclusion (exit ${rW1.status})`);
+check(w1.axe.every((a) => /^https?:\/\//.test(a.helpUrl)), `axe findings carry helpUrl (got ${JSON.stringify(w1.axe.map((a) => a.helpUrl))})`);
+const w2Cfg = mkCfg('widget-on', { baseUrl: base, viewport: vp, goldenDir: 'w2-goldens', outDir: 'w2-out', pages: [{ name: 'w', path: '/widget.html', axeExclude: ['#widget'] }] });
+const rW2 = await run(w2Cfg);
+const w2 = readReport('w2-out').pages[0];
+check(rW2.status === 0 && w2.axe.length === 0, `axeExclude: ["#widget"] drops widget violations (exit ${rW2.status}, axe ${JSON.stringify(w2.axe.map((a) => a.id))})`);
+const w3Cfg = mkCfg('widget-bad', { baseUrl: base, viewport: vp, outDir: 'w3-out', pages: [{ name: 'w', path: '/widget.html', axeExclude: 'x' }] });
+check((await run(w3Cfg, ['--validate'])).status === 2, 'axeExclude with a non-array is a config error');
+
+// ---- D3 red proof: a server that accepts TCP but never answers HTTP must
+// trip the 30 s readiness budget, not park fetch on undici's ~300 s timeout ----
+const sinkProbe = net.createServer();
+await new Promise((ok) => sinkProbe.listen(0, '127.0.0.1', ok));
+const sinkPort = sinkProbe.address().port;
+await new Promise((ok) => sinkProbe.close(ok));
+const sinkSrv = path.join(tmp, 'sinksrv.cjs');
+fs.writeFileSync(sinkSrv, `const net=require('node:net');net.createServer(()=>{}).listen(${sinkPort},'127.0.0.1');`);
+const sinkCfg = mkCfg('sink', { baseUrl: `http://127.0.0.1:${sinkPort}`, viewport: vp, goldenDir: 'sk-goldens', outDir: 'sk-out', pages: [goodDef] });
+const sinkT0 = Date.now();
+const rSink = await run(sinkCfg, ['--serve', `"${process.execPath}" "${sinkSrv}"`]);
+const sinkMs = Date.now() - sinkT0;
+check(
+  rSink.status === 2 && /did not come up within 30000ms/.test(rSink.stderr) && sinkMs < 90000,
+  `TCP sink trips the serve budget in ${sinkMs}ms (exit ${rSink.status})`,
+);
+
+// ---- focus scan cap: overflow is reported, not silently dropped ----
+const mfCfg = mkCfg('mf', { baseUrl: base, viewport: vp, goldenDir: 'mf-goldens', outDir: 'mf-out', pages: [{ name: 'mf', path: '/manyfocus.html' }] });
+await run(mfCfg);
+const mfPage = readReport('mf-out').pages[0];
+check(mfPage.focusSkipped >= 5, `focus scan cap surfaces skipped count in report.json (got ${mfPage.focusSkipped})`);
+const mfHtml = fs.readFileSync(path.join(tmp, 'mf-out', 'report.html'), 'utf8');
+check(/focus unchecked=\d+/.test(mfHtml), 'report.html shows how many elements went focus-unchecked');
+
+// ---- --validate catches files the run would die on: auth state, file-mode pages ----
+const vsCfg = mkCfg('vs', { baseUrl: base, viewport: vp, storageState: 'nope-state.json', goldenDir: 'vs-goldens', outDir: 'vs-out', pages: [goodDef] });
+const rVs = await run(vsCfg, ['--validate']);
+check(rVs.status === 2 && /storageState file not found/.test(rVs.stderr), '--validate fails on a missing storageState file');
+const vfCfg = mkCfg('vf', { viewport: vp, goldenDir: 'vf-goldens', outDir: 'vf-out', pages: [{ name: 'ghost', path: 'ghost-page.html' }] });
+const rVf = await run(vfCfg, ['--validate']);
+check(rVf.status === 2 && /file not found/.test(rVf.stderr), '--validate fails on a missing file-mode page source');
+
+// ---- report.html honesty: errored pages carry screenshot=false (the HTML only
+// links files that exist; the render itself is pinned in tests/lib.test.mjs) ----
+const repBrokenShot = readReport('broken-out');
+const brokenShot = repBrokenShot.pages.find((p) => p.page === 'broken');
+const goodShot = repBrokenShot.pages.find((p) => p.page === 'good');
+check(brokenShot?.screenshot === false && goodShot?.screenshot === true, `report.json marks screenshot per page (broken ${brokenShot?.screenshot}, good ${goodShot?.screenshot})`);
+const w1Html = fs.readFileSync(path.join(tmp, 'w1-out', 'report.html'), 'utf8');
+check(/<a href="https:\/\/[^"]+"[^>]*>color-contrast/.test(w1Html), 'axe finding id links to its helpUrl in report.html');
 
 // ---- MCP server: stdio JSON-RPC wrapping the CLI contract ----
 const mcpCfg = mkCfg('mcp', { baseUrl: base, viewport: vp, goldenDir: 'mcp-goldens', outDir: 'mcp-out', pages: [goodDef] });

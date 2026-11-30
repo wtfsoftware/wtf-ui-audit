@@ -5,6 +5,44 @@ Tool version is stamped into every `report.json` as `toolVersion` and printed by
 directory updates all of them at once; check what a given report was produced
 with via its `toolVersion`.
 
+## 0.7.0 - 2026-11-30
+
+Second-pass review fixes (all red-proofed in the self-test) plus the action surface:
+
+- **`-webkit-line-clamp` is no longer `clipped-text`** (F1): the clamp truncates on
+  purpose; only plain `overflow: hidden|clip` vertical overflow is flagged now.
+- **Visibility walks the ancestor chain** (F2): `vis()` uses `checkVisibility` with
+  `checkOpacity`/`checkVisibilityCSS`, so content under an `opacity: 0` or
+  `visibility: hidden` ancestor is no longer audited (it read fully visible before).
+- **`--serve` readiness probes carry a 2 s per-attempt timeout** (D3): a server that
+  accepts TCP but never answers HTTP tripped the 30 s budget instead of parking the
+  probe on the undici default (~300 s).
+- **`document.fonts.ready` / image decode wait inside `evaluateTimeoutMs`** (D4): a
+  page with forever-pending fonts becomes a page error, not a hung pipeline.
+- **MCP child timeout kills the whole process tree** (D5): detached spawn on POSIX
+  plus `taskkill /T` / group SIGKILL, so a wedged audit cannot leave a server holding
+  the port; `UI_AUDIT_MCP_TIMEOUT_MS` overrides the 10-minute budget.
+- **`--validate` checks referenced files**: a configured `storageState` or a file-mode
+  page source that does not exist is exit 2 at validate time, not a browser-time surprise.
+- **`axeExclude` page key**: CSS selectors of third-party subtrees excluded from the
+  axe run; the rest of the page stays audited.
+- **Focus scan caps at 1000 elements per frame and reports the overflow**
+  (`focusSkipped` in `report.json`, `focus unchecked=N` in the HTML) instead of
+  silently auditing less than it claims.
+- **Net baseline keys normalize digit runs of 4+** (`stabilizeNetKey`): volatile ports
+  and timestamps stop re-flagging after every restart.
+- **Report honesty**: `screenshot` flag per page in `report.json`; the HTML links only
+  files that exist (`no screenshot` fallback) and links each axe rule id to its
+  `helpUrl`; warn findings appear in JUnit as `skipped` cases (parity with SARIF).
+- **`--crawl` no longer re-audits a config page unselected via `--pages`** under a slug
+  name; every configured page URL counts as done.
+- **Caps**: `actions.wait` and `settleMs` must be integers 0..120000.
+- **MCP `ui_audit_run` gained `out` and `concurrency`**; no `headless` on purpose -
+  audits are always headless, exposing the flag would be a phantom control.
+- **GitHub composite action** (`action.yml`): `uses: wtfsoftware/wtf-ui-audit@main`
+  with inputs mapped to the CLI through env (no script injection); CI gained workflow
+  concurrency, cancel-in-progress and per-job timeouts.
+
 ## 0.6.0 - 2026-11-30
 
 The three deferred capabilities - an agent surface, crawling, and full-page capture:

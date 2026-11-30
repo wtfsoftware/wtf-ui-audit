@@ -113,7 +113,7 @@ function validateAction(pageName, a) {
       fail(`page ${pageName}: waitFor state must be attached|detached|visible|hidden, got ${JSON.stringify(a.state)}`);
   }
   if ('fill' in a && typeof a.text !== 'string') fail(`page ${pageName}: fill needs a string "text"`);
-  if ('wait' in a && !(isInt(a.wait) && a.wait >= 0)) fail(`page ${pageName}: wait must be a non-negative integer`);
+  if ('wait' in a && !(isInt(a.wait) && a.wait >= 0 && a.wait <= 120000)) fail(`page ${pageName}: wait must be an integer 0..120000`);
 }
 
 // Compiles ignoreConsole/ignoreRequests string patterns; bad regex = config error.
@@ -220,7 +220,7 @@ const TOP_LEVEL_KEYS = new Set([
   'axeTags', 'minTapSize', 'minFontSize', 'checkOverlap', 'checkFocus',
   'deviceScaleFactor', 'locale', 'channel', 'executablePath', 'launchArgs',
 ]);
-const PAGE_KEYS = new Set(['name', 'path', 'actions', 'ignore', 'viewports', 'colorScheme', 'reducedMotion', 'fullPage']);
+const PAGE_KEYS = new Set(['name', 'path', 'actions', 'ignore', 'axeExclude', 'viewports', 'colorScheme', 'reducedMotion', 'fullPage']);
 
 // Applies defaults + backward compat (viewport->viewports, colorScheme list,
 // ignoreRules->rules severity map) and validates everything. Throws Error('config: ...').
@@ -246,6 +246,8 @@ export function normalizeConfig(raw) {
     }
     if (p.ignore !== undefined && (!Array.isArray(p.ignore) || p.ignore.some((s) => typeof s !== 'string')))
       fail(`page ${p.name}: ignore must be an array of CSS selectors`);
+    if (p.axeExclude !== undefined && (!Array.isArray(p.axeExclude) || p.axeExclude.some((s) => typeof s !== 'string')))
+      fail(`page ${p.name}: axeExclude must be an array of CSS selectors`);
     if (p.viewports !== undefined) validateViewports(p.viewports, `page ${p.name}.viewports`);
     if (p.fullPage !== undefined && typeof p.fullPage !== 'boolean') fail(`page ${p.name}: fullPage must be a boolean`);
   }
@@ -291,7 +293,7 @@ export function normalizeConfig(raw) {
   if (cfg.storageState !== undefined && !(typeof cfg.storageState === 'string' && cfg.storageState.trim()))
     fail('storageState must be a non-empty path string (captured with --capture-login)');
 
-  if (cfg.settleMs !== undefined && !(isInt(cfg.settleMs) && cfg.settleMs >= 0)) fail('settleMs must be a non-negative integer');
+  if (cfg.settleMs !== undefined && !(isInt(cfg.settleMs) && cfg.settleMs >= 0 && cfg.settleMs <= 120000)) fail('settleMs must be an integer 0..120000');
   if (cfg.actionTimeoutMs !== undefined && !(isInt(cfg.actionTimeoutMs) && cfg.actionTimeoutMs >= 100 && cfg.actionTimeoutMs <= 120000))
     fail('actionTimeoutMs must be an integer 100..120000');
   if (cfg.idleTimeoutMs !== undefined && !(isInt(cfg.idleTimeoutMs) && cfg.idleTimeoutMs >= 0)) fail('idleTimeoutMs must be a non-negative integer');
@@ -348,6 +350,13 @@ export function baselineKey(vkey, kind, rule) {
   return `${vkey}|${kind}|${rule}`;
 }
 
+// Net messages embed volatile parts (ports, timestamps, request ids), which make
+// the ratchet un-pinnable: mask digit runs of 4+ so the key survives machine
+// moves. HTTP statuses are 3 digits and stay distinguishable.
+export function stabilizeNetKey(rule) {
+  return String(rule).replace(/\d{4,}/g, '#');
+}
+
 // Ratchet: findings <= baseline count per key pass; above it are regressions.
 // keys: array of baselineKey strings (error severity only).
 export function applyBaseline(entries, keys) {
@@ -401,9 +410,26 @@ export function buildJUnit(report) {
           : `    <testcase classname="${xmlSafe(p.name)}" name="${xmlSafe(name)}"/>`,
       );
     };
-    for (const v of p.axe) if (v.level !== 'warn') add(`axe:${v.id}`, v.nodes.join(' ; ').slice(0, 500));
-    for (const h of p.heuristics) if (h.level !== 'warn') add(`heur:${h.rule}`, `${h.selector} ${h.detail ?? ''}`.slice(0, 500));
-    for (const c of p.consoleErrors) if (c.level !== 'warn') add('net', c.message);
+    // warn findings are not failures but must be visible: SARIF shows them as
+    // "warning", JUnit shows them as skipped cases (JUnit has no warn level).
+    const skip = (name, msg) => {
+      total++;
+      cases.push(`    <testcase classname="${xmlSafe(p.name)}" name="${xmlSafe(name)}"><skipped message="${xmlSafe(msg)}"/></testcase>`);
+    };
+    for (const v of p.axe) {
+      const m = v.nodes.join(' ; ').slice(0, 500);
+      if (v.level === 'warn') skip(`axe:${v.id}`, m);
+      else add(`axe:${v.id}`, m);
+    }
+    for (const h of p.heuristics) {
+      const m = `${h.selector} ${h.detail ?? ''}`.slice(0, 500);
+      if (h.level === 'warn') skip(`heur:${h.rule}`, m);
+      else add(`heur:${h.rule}`, m);
+    }
+    for (const c of p.consoleErrors) {
+      if (c.level === 'warn') skip('net', c.message);
+      else add('net', c.message);
+    }
     const diffBad = p.diff.status === 'fail' || p.diff.status === 'size-mismatch';
     add(`golden:${p.diff.status}`, diffBad ? `diff ${p.diff.status} ratio=${p.diff.ratio}` : null);
     if (p.status === 'error') add('page-error', p.error);
@@ -461,19 +487,23 @@ export function ghLines(report, cap = 50) {
 // Self-contained HTML report (no JS, links to screenshots next to it).
 export function buildHtmlReport(report) {
   const findingRow = (kind, id, extra) => `<li><b>${escapeHtml(kind)}:${escapeHtml(id)}</b> ${escapeHtml(extra)}</li>`;
+  // axe ships a helpUrl per rule: link the id so triage opens the explanation directly.
+  const axeRow = (v) => `<li><b>axe:${v.helpUrl ? `<a href="${escapeHtml(v.helpUrl)}">${escapeHtml(v.id)}</a>` : escapeHtml(v.id)}</b> ${escapeHtml(`(${v.impact}${v.level === 'warn' ? ', warn' : ''}) ${v.nodes.join(' ; ')}`)}</li>`;
   const pages = report.pages
     .map((p) => {
       const bad = p.newFindings > 0 || p.diff.status === 'fail' || p.diff.status === 'size-mismatch' || p.status === 'error';
       const warn = (a) => a.filter((x) => x.level === 'warn').length;
-      const shots = [`<a href="${encodeURIComponent(p.name)}.current.png">screenshot</a>`];
+      // the variant may have died before the screenshot: never link a missing file
+      const shots = [];
+      if (p.screenshot) shots.push(`<a href="${encodeURIComponent(p.name)}.current.png">screenshot</a>`);
       if (p.diff.status === 'fail' || p.diff.status === 'size-mismatch') shots.push(`<a href="${encodeURIComponent(p.name)}.diff.png">${p.diff.status === 'fail' ? 'diff overlay' : 'golden vs current'}</a>`);
       if (p.errorShot) shots.push(`<a href="${encodeURIComponent(p.name)}.error.png">failure screenshot</a>`);
       return `<section class="${bad ? 'fail' : 'pass'}">
 <h2>${escapeHtml(p.name)} — ${p.status === 'error' ? 'ERROR' : bad ? 'FAIL' : 'PASS'}</h2>
-<p>url: <code>${escapeHtml(p.url)}</code> · golden: ${escapeHtml(p.diff.status)} (${(p.diff.ratio * 100).toFixed(3)}%) · new=${p.newFindings} warn=${warn(p.axe) + warn(p.heuristics) + warn(p.consoleErrors)} fixed=${p.baselineFixed}${p.perf ? ` · lcp=${p.perf.lcp ?? '-'}ms ttfb=${p.perf.ttfb ?? '-'}ms load=${p.perf.loadMs ?? '-'}ms cls=${p.perf.cls ?? '-'}` : ''}</p>
-<p>${shots.join(' · ')}</p>
+<p>url: <code>${escapeHtml(p.url)}</code> · golden: ${escapeHtml(p.diff.status)} (${(p.diff.ratio * 100).toFixed(3)}%) · new=${p.newFindings} warn=${warn(p.axe) + warn(p.heuristics) + warn(p.consoleErrors)} fixed=${p.baselineFixed}${p.perf ? ` · lcp=${p.perf.lcp ?? '-'}ms ttfb=${p.perf.ttfb ?? '-'}ms load=${p.perf.loadMs ?? '-'}ms cls=${p.perf.cls ?? '-'}` : ''}${p.focusSkipped ? ` · focus unchecked=${p.focusSkipped}` : ''}</p>
+<p>${shots.length ? shots.join(' · ') : 'no screenshot'}</p>
 ${p.error ? `<pre>${escapeHtml(p.error)}</pre>` : ''}
-<ul>${p.axe.map((v) => findingRow('axe', v.id, `(${v.impact}${v.level === 'warn' ? ', warn' : ''}) ${v.nodes.join(' ; ')}`)).join('')}
+<ul>${p.axe.map(axeRow).join('')}
 ${p.heuristics.map((h) => findingRow('heur', h.rule, `${h.selector} "${h.text}" ${h.detail ?? ''}${h.level === 'warn' ? ' (warn)' : ''}`)).join('')}
 ${p.consoleErrors.map((c) => findingRow('net', 'console/request', c.message + (c.level === 'warn' ? ' (warn)' : ''))).join('')}</ul>
 </section>`;
@@ -511,6 +541,8 @@ export const MCP_TOOLS = [
         serve: { type: 'string', description: 'Command that starts the dev/preview server to audit' },
         failOn: { type: 'string', description: 'Comma-separated kinds that can fail the run: axe|heur|net|golden|page' },
         crawl: { type: 'integer', description: 'Also audit same-origin links found on the pages (1..200)', minimum: 1, maximum: 200 },
+        out: { type: 'string', description: 'Directory for the report and screenshots (default: outDir from config)' },
+        concurrency: { type: 'integer', description: 'Browser contexts in parallel (1..8)', minimum: 1, maximum: 8 },
         update: { type: 'boolean', description: 'Re-pin golden screenshots (intentional redesign only)' },
         updateBaseline: { type: 'boolean', description: 'Pin current findings as the baseline ratchet' },
       },
@@ -534,7 +566,7 @@ export const MCP_TOOLS = [
 // anything else reaching here would be a phantom control, so it throws.
 export function mcpArgv(tool, args) {
   const a = args ?? {};
-  const known = tool === 'ui_audit_run' ? ['url', 'config', 'pages', 'serve', 'failOn', 'crawl', 'update', 'updateBaseline'] : ['config'];
+  const known = tool === 'ui_audit_run' ? ['url', 'config', 'pages', 'serve', 'failOn', 'crawl', 'out', 'concurrency', 'update', 'updateBaseline'] : ['config'];
   for (const k of Object.keys(a)) if (!known.includes(k)) throw new Error(`unknown argument "${k}" for ${tool}`);
   const argv = [];
   if (a.config !== undefined) argv.push('--config', String(a.config));
@@ -544,6 +576,8 @@ export function mcpArgv(tool, args) {
     if (a.serve !== undefined) argv.push('--serve', String(a.serve));
     if (a.failOn !== undefined) argv.push('--fail-on', String(a.failOn));
     if (a.crawl !== undefined) argv.push('--crawl', String(a.crawl));
+    if (a.out !== undefined) argv.push('--out', String(a.out));
+    if (a.concurrency !== undefined) argv.push('--concurrency', String(a.concurrency));
     if (a.update) argv.push('--update');
     if (a.updateBaseline) argv.push('--update-baseline');
   } else {
