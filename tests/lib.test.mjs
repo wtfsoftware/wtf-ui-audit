@@ -7,6 +7,7 @@ import {
   baselineKey, applyBaseline, buildBaseline, stabilizeNetKey, escapeHtml, buildJUnit, buildHtmlReport, ghLines,
   USAGE, compileFilters, extractLinks, scaffoldConfig, parseFailOn, FAIL_KINDS, buildSarif,
   ACTION_CMDS, parseCrawl, crawlFrontier, crawlName, MCP_TOOLS, mcpArgv, mcpHandle, writeAtomic,
+  buildContract, buildStepSummary, findingKey, journalEntry, sha256,
 } from '../lib.mjs';
 
 describe('parseArgs', () => {
@@ -31,6 +32,10 @@ describe('parseArgs', () => {
   it('boolean flags default false and camel alias exists for update-baseline', () => {
     expect(parseArgs([]).updateBaseline).toBe(false);
     expect(parseArgs(['--update-baseline']).updateBaseline).toBe(true);
+  });
+  it('--note takes the re-pin reason value only', () => {
+    expect(parseArgs(['--update', '--note', 'hero redesign']).note).toBe('hero redesign');
+    expect(() => parseArgs(['--update', '--note'])).toThrow('--note requires a value');
   });
 });
 
@@ -993,8 +998,15 @@ describe('MCP: tool surface', () => {
   });
   it('maps args to CLI argv in flag order', () => {
     expect(
-      mcpArgv('web_ui_audit_run', { url: 'http://x', pages: 'a,b', serve: 'npm run dev', failOn: 'axe', crawl: 5, out: 'r', concurrency: 4, update: true, updateBaseline: true, config: 'c.json' }),
-    ).toEqual(['--config', 'c.json', 'http://x', '--pages', 'a,b', '--serve', 'npm run dev', '--fail-on', 'axe', '--crawl', '5', '--out', 'r', '--concurrency', '4', '--update', '--update-baseline']);
+      mcpArgv('web_ui_audit_run', { url: 'http://x', pages: 'a,b', serve: 'npm run dev', failOn: 'axe', crawl: 5, out: 'r', concurrency: 4, update: true, updateBaseline: true, note: 'redesign', config: 'c.json' }),
+    ).toEqual(['--config', 'c.json', 'http://x', '--pages', 'a,b', '--serve', 'npm run dev', '--fail-on', 'axe', '--crawl', '5', '--out', 'r', '--concurrency', '4', '--update', '--update-baseline', '--note', 'redesign']);
+  });
+  it('a re-pin without a reason is refused: the journal is the point', () => {
+    expect(() => mcpArgv('web_ui_audit_run', { update: true })).toThrow(/^update\/updateBaseline need note: state why this re-pin is legitimate$/);
+    expect(() => mcpArgv('web_ui_audit_run', { updateBaseline: true })).toThrow(/need note/);
+    expect(mcpArgv('web_ui_audit_run', { update: true, note: 'new brand colors' })).toEqual(['--update', '--note', 'new brand colors']);
+    // note without a re-pin is harmless (it just never reaches the journal)
+    expect(mcpArgv('web_ui_audit_run', { note: 'spare' })).toEqual(['--note', 'spare']);
   });
   it('validate tool takes only config; unknown tool args are a phantom-control error', () => {
     expect(mcpArgv('web_ui_audit_validate', { config: 'c.json' })).toEqual(['--config', 'c.json', '--validate']);
@@ -1077,6 +1089,8 @@ describe('USAGE mentions the new surface', () => {
     expect(USAGE).toContain('--crawl <1..200>');
     expect(USAGE).toContain('--fail-on <axe|heur|perf|net|golden|page>');
     expect(USAGE).toContain('wtf-web-ui-audit-mcp');
+    // verbatim: a StringLiteral mutant of any USAGE fragment must turn the suite red
+    expect(USAGE).toContain('--note "<reason>" accompanies --update/--update-baseline; every re-pin is journaled to ui-audit.goldens.log');
   });
   it('parseArgs accepts --crawl with a value only', () => {
     expect(parseArgs(['--crawl', '7']).crawl).toBe('7');
@@ -1105,8 +1119,9 @@ describe('MCP contract pins', () => {
             crawl: { type: 'integer', description: 'Also audit same-origin links found on the pages (1..200)', minimum: 1, maximum: 200 },
             out: { type: 'string', description: 'Directory for the report and screenshots (default: outDir from config)' },
             concurrency: { type: 'integer', description: 'Browser contexts in parallel (1..8)', minimum: 1, maximum: 8 },
-            update: { type: 'boolean', description: 'Re-pin golden screenshots (intentional redesign only)' },
-            updateBaseline: { type: 'boolean', description: 'Pin current findings as the baseline ratchet' },
+            update: { type: 'boolean', description: 'Re-pin golden screenshots (intentional redesign only; requires note)' },
+            updateBaseline: { type: 'boolean', description: 'Pin current findings as the baseline ratchet (requires note)' },
+            note: { type: 'string', description: 'Why this re-pin is legitimate. Mandatory with update/updateBaseline; journaled to ui-audit.goldens.log' },
           },
           additionalProperties: false,
         },
@@ -1195,5 +1210,241 @@ describe('crawl boundary pins', () => {
     const taken = new Set();
     expect(crawlName('http://h/page', taken)).toBe('page');
     expect(crawlName('http://h/page', taken)).toBe('page-2');
+  });
+});
+
+// ---- agent-contract v1 ----
+
+const mkContractPage = (over = {}) => ({
+  name: 'home@800x600-light',
+  page: 'home',
+  url: 'http://127.0.0.1:5173/',
+  axe: [{ id: 'color-contrast', impact: 'serious', helpUrl: 'https://x/rules/color-contrast', nodes: ['#hero .cta Contrast 3.1:1'], level: 'error' }],
+  heuristics: [{ rule: 'tiny-font', selector: 'footer .legal', text: 'legal', detail: 'font-size=10px', level: 'warn' }],
+  consoleErrors: [{ message: 'http://127.0.0.1:54321/api -> HTTP 500', level: 'error' }],
+  perf: null,
+  diff: { status: 'fail', ratio: 0.04321 },
+  status: 'ok',
+  error: null,
+  errorShot: false,
+  screenshot: true,
+  newFindings: 2,
+  baselineFixed: 0,
+  ...over,
+});
+const mkContractReport = (pages = [mkContractPage()]) => ({ toolVersion: '9.9.9', generatedAt: '2026-12-01T00:00:00.000Z', baseUrl: 'http://127.0.0.1:5173/', baseline: null, pages });
+
+describe('agent-contract: finding key', () => {
+  it('is a sha256 hex and stable for identical input', () => {
+    const k = findingKey('heur/tiny-font', 'home@800x600-light|footer .legal', 'font-size=10px');
+    expect(k).toMatch(/^[0-9a-f]{64}$/);
+    expect(findingKey('heur/tiny-font', 'home@800x600-light|footer .legal', 'font-size=10px')).toBe(k);
+  });
+  it('masks volatile digit runs but keeps HTTP statuses distinct', () => {
+    const id = 'home@800x600-light|';
+    const a = findingKey('net/console', id, 'http://127.0.0.1:54321/api -> HTTP 500');
+    expect(findingKey('net/console', id, 'http://127.0.0.1:61999/api -> HTTP 500')).toBe(a);
+    expect(findingKey('net/console', id, 'http://127.0.0.1:54321/api -> HTTP 404')).not.toBe(a);
+  });
+  it('separates findings by rule and by location', () => {
+    const base = findingKey('axe/color-contrast', 'v1|#a', 'm');
+    expect(findingKey('axe/label', 'v1|#a', 'm')).not.toBe(base);
+    expect(findingKey('axe/color-contrast', 'v1|#b', 'm')).not.toBe(base);
+    expect(findingKey('axe/color-contrast', 'v2|#a', 'm')).not.toBe(base);
+  });
+  it('sha256 matches the known empty-input vector', () => {
+    expect(sha256('')).toBe('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+  });
+});
+
+describe('agent-contract: buildContract', () => {
+  it('maps every finding kind with the shared vocabulary', () => {
+    const c = buildContract(mkContractReport(), 1);
+    expect(Object.keys(c)).toEqual(['contractVersion', 'tool', 'toolVersion', 'outcome', 'counts', 'findings', 'nextActions']);
+    expect(c).toMatchObject({ contractVersion: '1', tool: 'wtf-web-ui-audit', toolVersion: '9.9.9', outcome: 'fail' });
+    expect(c.counts).toEqual({ error: 3, warn: 1, fixable: 0 });
+    expect(c.findings.map((f) => f.rule)).toEqual(['axe/color-contrast', 'heur/tiny-font', 'net/console', 'golden/diff']);
+    expect(c.findings.map((f) => f.action)).toEqual(['manual', 'manual', 'investigate', 're-pin']);
+    expect(c.findings.map((f) => f.severity)).toEqual(['error', 'warn', 'error', 'error']);
+    expect(c.findings[0].helpUrl).toBe('https://x/rules/color-contrast');
+    expect(c.findings.slice(1).every((f) => f.helpUrl === null)).toBe(true);
+    expect(c.findings.every((f) => f.fixable === false && f.fixId === null)).toBe(true);
+    expect(c.findings[1].loc).toEqual({ url: 'http://127.0.0.1:5173/', selector: 'footer .legal', variant: 'home@800x600-light' });
+  });
+  it('renders message and selector exactly per finding kind', () => {
+    const c = buildContract(mkContractReport([mkContractPage({
+      axe: [
+        { id: 'label', impact: 'critical', helpUrl: null, nodes: ['<label> a', 'second node'], level: 'warn' },
+        { id: 'empty-nodes', impact: 'serious', nodes: [], level: 'error' },
+      ],
+      heuristics: [{ rule: 'low-contrast', selector: '#a', text: '', detail: undefined, level: 'error' }],
+      consoleErrors: [{ message: 'boom', level: 'warn' }],
+      diff: { status: 'fail', ratio: 0.5 },
+      status: 'error',
+      error: 'nav timeout',
+    })]), 1);
+    expect(c.findings.map((f) => [f.rule, f.severity, f.message, f.loc.selector])).toEqual([
+      ['axe/label', 'warn', '<label> a ; second node', '<label> a'],
+      ['axe/empty-nodes', 'error', '', ''],
+      ['heur/low-contrast', 'error', '#a', '#a'],
+      ['net/console', 'warn', 'boom', ''],
+      ['golden/diff', 'error', 'diff fail ratio=0.5', ''],
+      ['page/error', 'error', 'nav timeout', ''],
+    ]);
+  });
+  it('locIdentity distinguishes selector and page inside the contract, not only in findingKey', () => {
+    const mk = (name, sel) => mkContractPage({
+      name,
+      page: name,
+      axe: [],
+      consoleErrors: [],
+      diff: { status: 'ok', ratio: 0 },
+      heuristics: [{ rule: 'tiny-font', selector: sel, text: '', detail: 'd', level: 'error' }],
+    });
+    const c = buildContract(mkContractReport([mk('p', '#a'), mk('p', '#b'), mk('q', '#a')]), 1);
+    expect(new Set(c.findings.map((f) => f.key)).size).toBe(3);
+  });
+  it('outcome follows the exit code', () => {
+    expect(buildContract(mkContractReport(), 0).outcome).toBe('pass');
+    expect(buildContract(mkContractReport(), 2).outcome).toBe('error');
+  });
+  it('page errors and golden size-mismatch become findings too', () => {
+    const c = buildContract(mkContractReport([mkContractPage({ axe: [], heuristics: [], consoleErrors: [], diff: { status: 'size-mismatch', ratio: 1 }, status: 'error', error: 'nav timeout' })]), 1);
+    expect(c.findings.map((f) => f.rule)).toEqual(['golden/diff', 'page/error']);
+    expect(c.findings[1].action).toBe('investigate');
+  });
+  it('keys are deterministic across two builds and stable when only the port moves', () => {
+    const c1 = buildContract(mkContractReport(), 1);
+    const c2 = buildContract(mkContractReport(), 1);
+    expect(c2.findings.map((f) => f.key)).toEqual(c1.findings.map((f) => f.key));
+    const moved = mkContractPage({
+      url: 'http://127.0.0.1:4173/',
+      consoleErrors: [{ message: 'http://127.0.0.1:4173/api -> HTTP 500', level: 'error' }],
+    });
+    expect(buildContract(mkContractReport([moved]), 1).findings.map((f) => f.key)).toEqual(c1.findings.map((f) => f.key));
+  });
+  it('nextActions names re-pin with a command and investigate without one', () => {
+    const c = buildContract(mkContractReport(), 1);
+    expect(c.nextActions).toEqual([
+      { action: 're-pin', command: 'wtf-web-ui-audit --update --note "<why this redesign is intentional>"' },
+      { action: 'investigate', command: null },
+    ]);
+    expect(buildContract(mkContractReport([mkContractPage({ diff: { status: 'ok', ratio: 0 }, consoleErrors: [] })]), 1).nextActions).toEqual([]);
+  });
+});
+
+describe('agent-contract: step summary', () => {
+  it('renders exactly the agreed markdown (golden pins every visible string)', () => {
+    const c = buildContract(mkContractReport([mkContractPage({ axe: [], consoleErrors: [], diff: { status: 'fail', ratio: 0.5 } })]), 1);
+    expect(buildStepSummary(c)).toBe(
+      '## wtf-web-ui-audit — FAIL\n\n' +
+        'findings=2 error=1 warn=1 fixable=0\n\n' +
+        '| variant | rule | severity | where | message |\n' +
+        '| --- | --- | --- | --- | --- |\n' +
+        '| home@800x600-light | heur/tiny-font | warn | footer .legal | footer .legal font-size=10px |\n' +
+        '| home@800x600-light | golden/diff | error | http://127.0.0.1:5173/ | diff fail ratio=0.5 |\n\n' +
+        '```json\n' + JSON.stringify(c) + '\n```\n'
+    );
+  });
+  it('caps the table and says what it skipped; json stays complete', () => {
+    const many = mkContractPage({
+      axe: [],
+      consoleErrors: [],
+      diff: { status: 'ok', ratio: 0 },
+      heuristics: Array.from({ length: 60 }, (_, i) => ({ rule: 'tiny-font', selector: `#e${i}`, text: '', detail: `font-size=${10 - (i % 3)}px`, level: 'error' })),
+    });
+    const md = buildStepSummary(buildContract(mkContractReport([many]), 1), 50);
+    expect(md.split('\n').filter((l) => l.startsWith('| home@800x600-light ')).length).toBe(50);
+    expect(md).toContain('\n_table capped at 50 of 60; full list in report.json_\n');
+    // the note must follow a blank line, not arbitrary injected text
+    const noteIdx = md.split('\n').findIndex((l) => l.startsWith('_table capped'));
+    expect(md.split('\n')[noteIdx - 1]).toBe('');
+    expect(JSON.parse(md.match(/```json\n([\s\S]*?)\n```/)[1]).findings.length).toBe(60);
+    // boundary: exactly cap rows must NOT claim a cap (kills the > -> >= mutant)
+    const exact = buildStepSummary(buildContract(mkContractReport([mkContractPage({ ...many, heuristics: many.heuristics.slice(0, 2) })]), 1), 2);
+    expect(exact).not.toContain('capped');
+  });
+  it('a clean run gets no table but still the json block', () => {
+    const c = buildContract(mkContractReport([mkContractPage({ axe: [], heuristics: [], consoleErrors: [], diff: { status: 'ok', ratio: 0 } })]), 0);
+    const md = buildStepSummary(c);
+    expect(md).toContain('## wtf-web-ui-audit — PASS');
+    expect(md).not.toContain('| variant | rule');
+    expect(JSON.parse(md.match(/```json\n([\s\S]*?)\n```/)[1]).counts).toEqual({ error: 0, warn: 0, fixable: 0 });
+  });
+  it('escapes pipes and newlines so a message cannot break the table', () => {
+    const c = buildContract(mkContractReport([mkContractPage({ axe: [], heuristics: [{ rule: 'x', selector: 'a|b', text: '', detail: 'l1\nl2', level: 'error' }], consoleErrors: [], diff: { status: 'ok', ratio: 0 } })]), 1);
+    // full row: pins pipe escaping, newline flattening and the where-column at once
+    expect(buildStepSummary(c)).toContain('| home@800x600-light | heur/x | error | a\\|b | a\\|b l1 l2 |');
+  });
+});
+
+describe('agent-contract: journal entry', () => {
+  it('records the reason or an explicit <none>', () => {
+    const at = new Date('2026-12-01T12:00:00.000Z');
+    expect(journalEntry(at, 'golden', 'home@800x600-light', 'redesign', 'ab')).toEqual({ at: '2026-12-01T12:00:00.000Z', type: 'golden', variant: 'home@800x600-light', note: 'redesign', sha256: 'ab' });
+    expect(journalEntry(at, 'baseline', null, '', 'cd').note).toBe('<none>');
+  });
+});
+
+// Schema conformance: the .schema.json is the cross-repo canon (the desktop repo
+// vendors it sha256-pinned). This checker enforces the keywords the schema uses;
+// the injected-defect test proves it can actually fail.
+const schema = JSON.parse(readFileSync(new URL('../contract/agent-contract-v1.schema.json', import.meta.url), 'utf8'));
+function validateAgainstSchema(value, s, root = schema, p = '$') {
+  const errs = [];
+  if (s.$ref) {
+    const target = s.$ref.replace(/^#\//, '').split('/').reduce((o, k) => o[k], root);
+    return validateAgainstSchema(value, target, root, p);
+  }
+  if (s.const !== undefined && value !== s.const) errs.push(`${p}: must be ${JSON.stringify(s.const)}`);
+  if (s.enum && !s.enum.includes(value)) errs.push(`${p}: ${JSON.stringify(value)} not in enum`);
+  const types = s.type ? [].concat(s.type) : [];
+  for (const t of types) {
+    const ok =
+      t === 'object' ? value !== null && typeof value === 'object' && !Array.isArray(value)
+      : t === 'array' ? Array.isArray(value)
+      : t === 'string' ? typeof value === 'string'
+      : t === 'integer' ? Number.isInteger(value)
+      : t === 'boolean' ? typeof value === 'boolean'
+      : t === 'null' ? value === null
+      : false;
+    if (ok) break;
+    if (t === types[types.length - 1]) errs.push(`${p}: expected ${types.join('|')}, got ${Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value}`);
+  }
+  if (types.includes('string') && typeof value === 'string') {
+    if (s.pattern && !new RegExp(s.pattern).test(value)) errs.push(`${p}: "${value}" does not match ${s.pattern}`);
+    if (s.minLength !== undefined && value.length < s.minLength) errs.push(`${p}: shorter than minLength ${s.minLength}`);
+  }
+  if (typeof value === 'number' && s.minimum !== undefined && value < s.minimum) errs.push(`${p}: ${value} < minimum ${s.minimum}`);
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    if (s.minProperties !== undefined && Object.keys(value).length < s.minProperties) errs.push(`${p}: fewer than ${s.minProperties} properties`);
+    for (const r of s.required ?? []) if (!(r in value)) errs.push(`${p}: missing required "${r}"`);
+    for (const k of Object.keys(value)) {
+      if (s.properties?.[k]) errs.push(...validateAgainstSchema(value[k], s.properties[k], root, `${p}.${k}`));
+      else if (s.additionalProperties === false) errs.push(`${p}.${k}: additionalProperty not allowed`);
+    }
+  }
+  if (Array.isArray(value) && s.items) value.forEach((v, i) => errs.push(...validateAgainstSchema(v, s.items, root, `${p}[${i}]`)));
+  return errs;
+}
+
+describe('agent-contract: schema conformance', () => {
+  it('the shipped example validates', () => {
+    const example = JSON.parse(readFileSync(new URL('../contract/examples/web-contract-example.json', import.meta.url), 'utf8'));
+    expect(validateAgainstSchema(example, schema)).toEqual([]);
+  });
+  it('buildContract output validates', () => {
+    expect(validateAgainstSchema(buildContract(mkContractReport(), 1), schema)).toEqual([]);
+    expect(validateAgainstSchema(buildContract(mkContractReport([mkContractPage({ axe: [], heuristics: [], consoleErrors: [], diff: { status: 'ok', ratio: 0 } })]), 0), schema)).toEqual([]);
+  });
+  it('the checker rejects real defects (red-first: an always-green validator is zero coverage)', () => {
+    const good = buildContract(mkContractReport(), 1);
+    expect(validateAgainstSchema({ ...good, contractVersion: '2' }, schema).length).toBeGreaterThan(0);
+    expect(validateAgainstSchema(Object.fromEntries(Object.entries(good).filter(([k]) => k !== 'counts')), schema).length).toBeGreaterThan(0);
+    expect(validateAgainstSchema({ ...good, extra: 1 }, schema).length).toBeGreaterThan(0);
+    expect(validateAgainstSchema({ ...good, findings: [{ ...good.findings[0], key: 'nothex' }] }, schema).length).toBeGreaterThan(0);
+    expect(validateAgainstSchema({ ...good, findings: [{ ...good.findings[0], action: 'yolo' }] }, schema).length).toBeGreaterThan(0);
+    expect(validateAgainstSchema({ ...good, findings: [{ ...good.findings[0], loc: {} }] }, schema).length).toBeGreaterThan(0);
+    expect(validateAgainstSchema({ ...good, findings: [{ ...good.findings[0], loc: { url: 'x', line: 0 } }] }, schema).length).toBeGreaterThan(0);
   });
 });

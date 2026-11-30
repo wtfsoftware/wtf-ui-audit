@@ -19,6 +19,7 @@ import {
   parseArgs, USAGE, normalizeConfig, variantKey, goldenName, baselineKey,
   applyBaseline, buildBaseline, stabilizeNetKey, resolveSeverity, buildJUnit, buildHtmlReport, buildSarif, ghLines,
   extractLinks, scaffoldConfig, parseFailOn, parseCrawl, crawlFrontier, crawlName, writeAtomic,
+  buildContract, buildStepSummary, journalEntry, sha256,
 } from './lib.mjs';
 
 const require = createRequire(import.meta.url);
@@ -496,6 +497,9 @@ if (!args.updateBaseline && fs.existsSync(baselinePath)) {
 }
 fs.mkdirSync(outDir, { recursive: true });
 fs.mkdirSync(goldenDir, { recursive: true });
+// tracked journal of every deliberate gate loosening (golden re-pin / baseline update)
+const journalPath = path.resolve(cfgDir, 'ui-audit.goldens.log');
+const appendJournal = (entry) => fs.appendFileSync(journalPath, `${JSON.stringify(entry)}\n`);
 const axeTags = cfg.axeTags ?? ['wcag2a', 'wcag2aa', 'wcag22aa'];
 const minTapSize = cfg.minTapSize ?? 24;
 const minFontSize = cfg.minFontSize ?? 12;
@@ -807,8 +811,11 @@ async function runVariant(v) {
       const hadGolden = fs.existsSync(goldenPath);
       if (!hadGolden || args.update) {
         paintRects(cur, rects);
-        writeAtomic(goldenPath, PNG.sync.write(cur));
+        const buf = PNG.sync.write(cur);
+        writeAtomic(goldenPath, buf);
         entry.diff = { status: hadGolden ? 'updated' : 'created', ratio: 0 };
+        // only overwriting an existing golden loosens the gate; creating a first one does not
+        if (args.update && hadGolden) appendJournal(journalEntry(new Date(), 'golden', v.key, args.note, sha256(buf)));
       } else {
         const gold = PNG.sync.read(fs.readFileSync(goldenPath));
         if (gold.width !== cur.width || gold.height !== cur.height) {
@@ -991,10 +998,14 @@ if (args.updateBaseline) {
     keys.push(...p.heuristics.filter(isError).map((x) => baselineKey(p.name, 'heur', x.rule)));
     keys.push(...p.consoleErrors.filter(isError).map((x) => baselineKey(p.name, 'net', stabilizeNetKey(x.message))));
   }
-  writeAtomic(baselinePath, JSON.stringify(buildBaseline(keys), null, 2));
+  const baselineJson = JSON.stringify(buildBaseline(keys), null, 2);
+  writeAtomic(baselinePath, baselineJson);
+  appendJournal(journalEntry(new Date(), 'baseline', null, args.note, sha256(baselineJson)));
   console.log(`BASELINE updated ${Object.keys(buildBaseline(keys).entries).length} entries -> ${ascii(path.relative(process.cwd(), baselinePath) || baselinePath)}`);
 }
 
+// machine-readable agent-contract v1 block, additive to the tool-native report
+report.contract = buildContract(report, exitCode);
 writeAtomic(path.join(outDir, 'report.json'), JSON.stringify(report, null, 2));
 writeAtomic(path.join(outDir, 'report.html'), buildHtmlReport(report));
 writeAtomic(path.join(outDir, 'report.junit.xml'), buildJUnit(report));
@@ -1003,6 +1014,14 @@ if (process.env.GITHUB_ACTIONS) {
   writeAtomic(path.join(outDir, 'report.sarif.json'), JSON.stringify(buildSarif(report), null, 2));
   const ann = ghLines(report);
   if (ann.length) console.log(ann.join('\n'));
+}
+if (process.env.GITHUB_STEP_SUMMARY) {
+  try {
+    fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, buildStepSummary(report.contract));
+  } catch (e) {
+    // a summary write must never flip the gate verdict; make the failure visible instead
+    console.error(`STEP SUMMARY write failed (verdict unaffected): ${ascii(e.message)}`);
+  }
 }
 const sum = (k) => report.pages.reduce((a, p) => a + p[k].length, 0);
 const diffs = report.pages.filter((p) => p.diff.status === 'fail' || p.diff.status === 'size-mismatch').length;

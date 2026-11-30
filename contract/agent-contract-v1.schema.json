@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wtfsoftware/wtf-web-ui-audit/contract/agent-contract-v1.schema.json",
+  "title": "agent-contract v1 - normalized finding envelope for the wtfsoftware audit gates",
+  "description": "The contract block both wtf-web-ui-audit and wtf-desktop-ui-audit emit additively in report.json and in their MCP results. The web repo owns this file; the desktop repo vendors a copy pinned by sha256 test. Evolution is additive only; contractVersion changes on a real breaking change.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contractVersion", "tool", "toolVersion", "outcome", "counts", "findings", "nextActions"],
+  "properties": {
+    "contractVersion": { "const": "1" },
+    "tool": { "type": "string", "minLength": 1 },
+    "toolVersion": { "type": "string", "minLength": 1 },
+    "outcome": { "enum": ["pass", "fail", "error"] },
+    "counts": { "$ref": "#/$defs/counts" },
+    "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+    "nextActions": { "type": "array", "items": { "$ref": "#/$defs/nextAction" } }
+  },
+  "$defs": {
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["error", "warn", "fixable"],
+      "properties": {
+        "error": { "type": "integer", "minimum": 0 },
+        "warn": { "type": "integer", "minimum": 0 },
+        "fixable": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "loc": {
+      "type": "object",
+      "description": "Location union: each tool fills the subset that applies (desktop analyzers: file/line; desktop runtime: control; web: url/selector/variant). At least one member must be present.",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "control": { "type": "string" },
+        "url": { "type": "string" },
+        "selector": { "type": "string" },
+        "variant": { "type": "string" }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "rule", "severity", "message", "helpUrl", "loc", "fixable", "fixId", "action"],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "sha256(rule + '|' + locIdentity + '|' + messageTemplate); digits runs of 4+ in the message are masked to '#'. Same finding -> same key across runs."
+        },
+        "rule": { "type": "string", "minLength": 1, "description": "Rule id as the emitting tool defines it (axe/..., heur/..., L00x, WFL00x...). Rule families are NOT unified across tools." },
+        "severity": { "enum": ["error", "warn", "info"] },
+        "message": { "type": "string" },
+        "helpUrl": { "type": ["string", "null"] },
+        "loc": { "$ref": "#/$defs/loc" },
+        "fixable": { "type": "boolean" },
+        "fixId": { "type": ["string", "null"], "description": "Identifier of the fixer recipe when fixable is true." },
+        "action": { "enum": ["apply-fix", "manual", "re-pin", "config-ignore", "investigate"] }
+      }
+    },
+    "nextAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "command"],
+      "properties": {
+        "action": { "enum": ["apply-fix", "manual", "re-pin", "config-ignore", "investigate"] },
+        "command": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

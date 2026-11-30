@@ -3,6 +3,7 @@
 // this module is unit- and mutation-tested directly (tests/lib.test.mjs).
 // The single IO exception is writeAtomic below (fs injectable, so tests stay pure).
 import defaultFs from 'node:fs';
+import { createHash } from 'node:crypto';
 
 // Published files are atomic: write a tmp sibling, then rename (same volume, so a
 // concurrent reader sees old or new content, never a half-written baseline/report).
@@ -38,6 +39,7 @@ const FLAG_SPEC = {
   headless: 'flag',
   'fail-on': 'value',
   validate: 'flag',
+  note: 'value',
   crawl: 'value',
 };
 
@@ -89,6 +91,7 @@ export const USAGE =
   'usage: wtf-web-ui-audit [url] [--config ui-audit.config.json] [--pages a,b] [--update] [--update-baseline] ' +
   '[--serve "<start cmd>"] [--base-url <url>] [--out <dir>] [--concurrency N] [--init] ' +
   '[--capture-login <url|path>] [--headless] [--fail-on <axe|heur|perf|net|golden|page>] [--validate] [--version]\n' +
+  '       --note "<reason>" accompanies --update/--update-baseline; every re-pin is journaled to ui-audit.goldens.log\n' +
   '       wtf-web-ui-audit [url] --crawl <1..200>    # also audit same-origin links found on the pages\n' +
   '       wtf-web-ui-audit-mcp                       # MCP server (stdio): web_ui_audit_run / web_ui_audit_validate';
 
@@ -399,6 +402,97 @@ export function buildBaseline(keys) {
   return { version: 1, entries };
 }
 
+// ---- agent-contract v1 (contract/agent-contract-v1.schema.json) ----
+// Normalized finding envelope both audit tools of this product line emit, so an
+// agent coding loop reads one schema across runs and tools. Additive: the
+// tool-native report.json fields stay untouched next to the contract block.
+
+export function sha256(data) {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+// Stable identity of one finding: same finding -> same key in any later run, so
+// the loop distinguishes "still broken" from "newly broken". Message digits are
+// masked by the net-key rule (ports/timings churn, HTTP statuses stay distinct).
+export function findingKey(rule, locIdentity, message) {
+  return sha256(`${rule}|${locIdentity}|${stabilizeNetKey(message)}`);
+}
+
+export function buildContract(report, exitCode) {
+  const findings = [];
+  const push = (p, rule, severity, message, selector, helpUrl, action) =>
+    findings.push({
+      key: findingKey(rule, `${p.name}|${selector}`, message),
+      rule,
+      severity,
+      message,
+      helpUrl: helpUrl || null,
+      loc: { url: p.url || '', selector, variant: p.name },
+      // web has no autofixer in v1: an honest fixable:false beats a fake apply-fix
+      fixable: false,
+      fixId: null,
+      action,
+    });
+  for (const p of report.pages) {
+    const lvl = (f) => (f.level === 'warn' ? 'warn' : 'error');
+    for (const v of p.axe) push(p, `axe/${v.id}`, lvl(v), v.nodes.join(' ; '), v.nodes[0] ?? '', v.helpUrl, 'manual');
+    for (const h of p.heuristics) push(p, `heur/${h.rule}`, lvl(h), `${h.selector} ${h.detail ?? ''}`.trim(), h.selector, null, 'manual');
+    for (const c of p.consoleErrors) push(p, 'net/console', lvl(c), c.message, '', null, 'investigate');
+    if (p.diff.status === 'fail' || p.diff.status === 'size-mismatch') push(p, 'golden/diff', 'error', `diff ${p.diff.status} ratio=${p.diff.ratio}`, '', null, 're-pin');
+    if (p.status === 'error') push(p, 'page/error', 'error', p.error ?? '', '', null, 'investigate');
+  }
+  const nextActions = [];
+  if (findings.some((f) => f.action === 're-pin'))
+    nextActions.push({ action: 're-pin', command: 'wtf-web-ui-audit --update --note "<why this redesign is intentional>"' });
+  if (findings.some((f) => f.action === 'investigate'))
+    nextActions.push({ action: 'investigate', command: null });
+  return {
+    contractVersion: '1',
+    tool: 'wtf-web-ui-audit',
+    toolVersion: report.toolVersion,
+    outcome: exitCode === 0 ? 'pass' : exitCode === 1 ? 'fail' : 'error',
+    counts: {
+      error: findings.filter((f) => f.severity === 'error').length,
+      warn: findings.filter((f) => f.severity === 'warn').length,
+      // Stryker disable next-line ArrowFunction: web v1 has no fixer — every finding is
+      // fixable:false, so this filter can only ever return 0 (verified equivalent mutant)
+      fixable: findings.filter((f) => f.fixable).length,
+    },
+    findings,
+    nextActions,
+  };
+}
+
+// GitHub Actions job summary: a human-readable table plus the compact contract
+// block in fenced json, so the agent triages straight off the run page while
+// report.json stays the full machine source.
+export function buildStepSummary(contract, cap = 50) {
+  const esc = (s) => String(s).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+  const lines = [
+    `## wtf-web-ui-audit — ${contract.outcome.toUpperCase()}`,
+    '',
+    `findings=${contract.findings.length} error=${contract.counts.error} warn=${contract.counts.warn} fixable=${contract.counts.fixable}`,
+    '',
+  ];
+  if (contract.findings.length) {
+    lines.push('| variant | rule | severity | where | message |', '| --- | --- | --- | --- | --- |');
+    for (const f of contract.findings.slice(0, cap))
+      lines.push(`| ${esc(f.loc.variant)} | ${esc(f.rule)} | ${f.severity} | ${esc(f.loc.selector || f.loc.url)} | ${esc(f.message)} |`);
+    if (contract.findings.length > cap) lines.push('', `_table capped at ${cap} of ${contract.findings.length}; full list in report.json_`);
+    lines.push('');
+  }
+  lines.push('```json', JSON.stringify(contract), '```', '');
+  return lines.join('\n');
+}
+
+// Every deliberate loosening of the gate (golden re-pin, baseline update) is
+// journaled as a tracked JSONL line: who re-pinned what, and why. A note-less
+// CLI re-pin is visible as "<none>" in the PR diff; the MCP channel makes the
+// note mandatory (mcpArgv rejects update without note).
+export function journalEntry(at, type, variant, note, digest) {
+  return { at: at.toISOString(), type, variant, note: note || '<none>', sha256: digest };
+}
+
 export function escapeHtml(s) {
   return String(s)
     .replace(/&/g, '&amp;')
@@ -570,8 +664,9 @@ export const MCP_TOOLS = [
         crawl: { type: 'integer', description: 'Also audit same-origin links found on the pages (1..200)', minimum: 1, maximum: 200 },
         out: { type: 'string', description: 'Directory for the report and screenshots (default: outDir from config)' },
         concurrency: { type: 'integer', description: 'Browser contexts in parallel (1..8)', minimum: 1, maximum: 8 },
-        update: { type: 'boolean', description: 'Re-pin golden screenshots (intentional redesign only)' },
-        updateBaseline: { type: 'boolean', description: 'Pin current findings as the baseline ratchet' },
+        update: { type: 'boolean', description: 'Re-pin golden screenshots (intentional redesign only; requires note)' },
+        updateBaseline: { type: 'boolean', description: 'Pin current findings as the baseline ratchet (requires note)' },
+        note: { type: 'string', description: 'Why this re-pin is legitimate. Mandatory with update/updateBaseline; journaled to ui-audit.goldens.log' },
       },
       additionalProperties: false,
     },
@@ -593,8 +688,9 @@ export const MCP_TOOLS = [
 // anything else reaching here would be a phantom control, so it throws.
 export function mcpArgv(tool, args) {
   const a = args ?? {};
-  const known = tool === 'web_ui_audit_run' ? ['url', 'config', 'pages', 'serve', 'failOn', 'crawl', 'out', 'concurrency', 'update', 'updateBaseline'] : ['config'];
+  const known = tool === 'web_ui_audit_run' ? ['url', 'config', 'pages', 'serve', 'failOn', 'crawl', 'out', 'concurrency', 'update', 'updateBaseline', 'note'] : ['config'];
   for (const k of Object.keys(a)) if (!known.includes(k)) throw new Error(`unknown argument "${k}" for ${tool}`);
+  if ((a.update || a.updateBaseline) && !a.note) throw new Error('update/updateBaseline need note: state why this re-pin is legitimate');
   const argv = [];
   if (a.config !== undefined) argv.push('--config', String(a.config));
   if (tool === 'web_ui_audit_run') {
@@ -607,6 +703,7 @@ export function mcpArgv(tool, args) {
     if (a.concurrency !== undefined) argv.push('--concurrency', String(a.concurrency));
     if (a.update) argv.push('--update');
     if (a.updateBaseline) argv.push('--update-baseline');
+    if (a.note !== undefined) argv.push('--note', String(a.note));
   } else {
     argv.push('--validate');
   }

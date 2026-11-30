@@ -108,6 +108,10 @@ argos-ci.com/docs+self-hosting оговорка, pricing Hobby/Pro.
 | Device presets / throttling / JS-disabled / headless для основного прогона | нет mobile-emulation и «slow 3G»; часть — просто прокинуть в `newContext` | M | deferred |
 | Diff-картинка при size-mismatch | самый нужный для триажа кейс сейчас без картинки (index.mjs:563-564) | S | done 0.5.0: side-by-side `golden \| current` в `<variant>.diff.png` |
 | «Переприн golden с причиной» (локальный ответ на review-workflow Argos) | `--update` бинарный без истории; минимальный `--update --note` в CHANGELOG-подобный лог | S | deferred |
+| Корпусная валидация FP/FN на реальных чужих приложениях | точность = валюта гейта: паттерн F1–F6 (живой красный → фикстура → фикс) делает доверие, но гонялся только на своих проектах; публикация FP/FN-матрицы + реального report.html на 5–10 разнородных приложениях (React/lit/админки/auth) — то, чего нет у конкурентов в открытом виде | M | open |
+| Канонический рендерер для golden (Docker-образ или рецепт «один runner на OS-семейство») | шрифты зависят от установленного браузера (chrome→msedge→chromium) и OS → golden-гейт не переносится между машинами; Percy/Argos решают это облачным рендером, локальный ответ — канонический образ/рецепт | M | open |
+| Второй движок (firefox через Playwright) | axe-находки и рендер движок-зависимы (CLS-canary Chrome 158 уже в Known limitations); топ-гейты дают кросс-движковую сверку | M-L | research |
+| Внешний on-ramp: template-репо + README-quickstart от action + бейджи + демо-отчёт | npm по решению владельца не используется — `uses: wtfsoftware/wtf-web-ui-audit@vX` остался единственной установкой в один шаг; «клонировал → увидел красный пример → починил» самый убедительный вход | S | open |
 
 ### Качество гейта (дёшево и больно)
 

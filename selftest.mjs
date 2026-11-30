@@ -174,6 +174,25 @@ check(rv.status === 0 && rv.stdout.trim() === `wtf-web-ui-audit ${pkgVer}`, `--v
 check(rep3.toolVersion === pkgVer, 'report.json records toolVersion');
 check(/BROWSER \S+/.test(r1.stdout), 'run reports which browser it launched');
 
+// ---- agent-contract v1: journal, contract block, key determinism, step summary ----
+const { createHash } = await import('node:crypto');
+const shaOf = (buf) => createHash('sha256').update(buf).digest('hex');
+const journalFile = path.join(tmp, 'ui-audit.goldens.log'); // journal lives next to the config (tmp)
+const jRead = () => fs.readFileSync(journalFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+const jGolden = jRead().filter((l) => l.type === 'golden');
+check(jGolden.length === 1 && jGolden[0].variant === 'good@800x600-light' && jGolden[0].note === '<none>', '--update journals the re-pin with an explicit <none> reason');
+check(jGolden[0].sha256 === shaOf(fs.readFileSync(path.join(tmp, 'main-goldens', `good@800x600-light.${osT}.png`))), 'journal sha256 matches the re-pinned golden bytes');
+check(rep3.contract?.contractVersion === '1' && rep3.contract.tool === 'wtf-web-ui-audit', 'report.json carries the agent-contract v1 block');
+const sumFile = path.join(tmp, 'step-summary.md');
+const rNote = await run(mainCfg, ['--pages', 'good', '--update', '--note', 'hero redesign'], { GITHUB_STEP_SUMMARY: sumFile });
+const repNote = readReport('main-out');
+check(rNote.status === 0 && repNote.contract.outcome === 'pass' && repNote.contract.findings.length === 0, 'clean run: contract outcome=pass, zero findings');
+const jGolden2 = jRead().filter((l) => l.type === 'golden');
+check(jGolden2.length === 2 && jGolden2[1].note === 'hero redesign', '--note reaches the journal');
+const sumMd = fs.readFileSync(sumFile, 'utf8');
+check(sumMd.includes('## wtf-web-ui-audit — PASS'), 'GITHUB_STEP_SUMMARY gets the verdict section');
+check(JSON.parse(sumMd.match(/```json\n([\s\S]*?)\n```/)[1]).toolVersion === pkgVer, 'step summary embeds a parseable contract json block');
+
 // ---- bug 2 (red proof): one broken page must not abort the other pages ----
 const brokenCfg = mkCfg('broken', {
   baseUrl: base, viewport: vp, goldenDir: 'broken-goldens', outDir: 'broken-out',
@@ -188,6 +207,13 @@ const goodInBroken = repBroken.pages.find((p) => p.page === 'good');
 check(rBroken.status === 1, `broken page exits 1 (findings), not 2 (tool error) (got ${rBroken.status})`);
 check(brokenE?.status === 'error' && !!brokenE.error, 'broken page recorded with status=error');
 check(goodInBroken && goodInBroken.status === 'ok', 'good page completed in the same run (no abort-all)');
+
+// the same code twice must yield the same finding keys (the loop's "still broken" test)
+const keysOf = (r) => r.contract.findings.map((f) => f.key).sort();
+await run(brokenCfg);
+const [repB1, repB2] = [repBroken, readReport('broken-out')];
+check(repB1.contract.findings.length > 0 && JSON.stringify(keysOf(repB2)) === JSON.stringify(keysOf(repB1)), 'finding keys identical across two runs of unchanged code');
+check(repB1.contract.findings.some((f) => f.action === 'investigate'), 'page/net findings carry action=investigate for the agent loop');
 
 // error.png on a page that renders fine then fails mid-run (an action times out):
 // the screenshot is taken on a drawn page, so this is deterministic (unlike the

@@ -1,0 +1,43 @@
+{
+  "contractVersion": "1",
+  "tool": "wtf-web-ui-audit",
+  "toolVersion": "0.10.0",
+  "outcome": "fail",
+  "counts": { "error": 2, "warn": 1, "fixable": 0 },
+  "findings": [
+    {
+      "key": "3d5e8c1f0a2b4d6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f901234567890abc",
+      "rule": "axe/color-contrast",
+      "severity": "error",
+      "message": "#hero .cta Some text has a contrast ratio of 3.1:1",
+      "helpUrl": "https://dequeuniversity.com/rules/axe/4.10/color-contrast",
+      "loc": { "url": "http://localhost:5173/", "selector": "#hero .cta", "variant": "landing@1280x800-light" },
+      "fixable": false,
+      "fixId": null,
+      "action": "manual"
+    },
+    {
+      "key": "9ab8c7d6e5f40312aabbccddeeef00112233445566778899aabbccddeeff0011",
+      "rule": "heur/tiny-font",
+      "severity": "warn",
+      "message": "footer .legal font-size=10px",
+      "helpUrl": null,
+      "loc": { "url": "http://localhost:5173/", "selector": "footer .legal", "variant": "landing@1280x800-light" },
+      "fixable": false,
+      "fixId": null,
+      "action": "manual"
+    },
+    {
+      "key": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "rule": "golden/diff",
+      "severity": "error",
+      "message": "diff fail ratio=0.04321",
+      "helpUrl": null,
+      "loc": { "url": "http://localhost:5173/", "selector": "", "variant": "landing@1280x800-light" },
+      "fixable": false,
+      "fixId": null,
+      "action": "re-pin"
+    }
+  ],
+  "nextActions": [{ "action": "re-pin", "command": "wtf-web-ui-audit --update --note \"<why this redesign is intentional>\"" }]
+}

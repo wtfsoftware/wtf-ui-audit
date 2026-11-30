@@ -134,6 +134,7 @@ node ../wtf-web-ui-audit/index.mjs --init                  # scaffold config fro
 node ../wtf-web-ui-audit/index.mjs                         # audit with config, exit 1 on findings
 node ../wtf-web-ui-audit/index.mjs --update                # re-pin goldens (intentional redesign)
 node ../wtf-web-ui-audit/index.mjs --update-baseline       # pin current findings as the baseline
+node ../wtf-web-ui-audit/index.mjs --update --note "new hero design (ticket UI-42)"   # journaled re-pin
 node ../wtf-web-ui-audit/index.mjs --pages a,b             # subset by page name
 node ../wtf-web-ui-audit/index.mjs --serve "npx vite preview --port 4173"
 node ../wtf-web-ui-audit/index.mjs --base-url http://h     # overrides config baseUrl
@@ -191,7 +192,9 @@ requests (`initialize`, `tools/list`, `ping`) keep answering immediately. A call
 with `_meta.progressToken` gets `notifications/progress` while the audit streams, and
 `notifications/cancelled` kills the running audit's process tree and answers the request
 as an error. The audit always runs headless (`--headless` only affects `--capture-login`),
-so the tool surface carries no headless knob.
+so the tool surface carries no headless knob. Through MCP a re-pin is never silent:
+`update`/`updateBaseline` **require** `note` — the reason goes into the tracked
+`ui-audit.goldens.log` journal an agent must justify itself in.
 
 `--capture-login <url|path>` opens the page in a **visible** browser so you can log
 in by hand, then saves the resulting cookies/localStorage to the config's
@@ -262,7 +265,10 @@ Windows and Linux do not fight over one file:
 <name>@<width>x<height>-<scheme>[+rm].<os>.png     e.g. home@1280x800-light.win.png
 ```
 
-Commit goldens; re-pin with `--update` only after a deliberate redesign.
+Commit goldens; re-pin with `--update` only after a deliberate redesign. Every re-pin of an
+existing golden appends a line to the tracked `ui-audit.goldens.log` (timestamp, variant,
+`--note` reason, sha256 of the new golden) — overwriting the gate must leave a reviewable
+trail; a reason-less re-pin shows up as `<none>` in the PR diff.
 
 ## Baseline ratchet
 
@@ -283,12 +289,33 @@ skipped cases). A page that errors mid-run also saves `<variant>.error.png`
 diff saves a side-by-side `golden | current` composite as `<variant>.diff.png`
 for triage. With `GITHUB_ACTIONS` set, error-level findings are additionally
 emitted as `::error` annotations (capped at 50) and `report.sarif.json` (SARIF
-2.1.0) is written for the code-scanning tab.
+2.1.0) is written for the code-scanning tab. With `GITHUB_STEP_SUMMARY` set, the run also
+appends its job-summary section: a verdict line, a findings table (capped at 50 rows, the
+cap is stated) and the machine-readable contract block in fenced `json`.
 
 Exit codes: **0** clean (or only warn findings, or findings outside `--fail-on`),
 **1** findings, **2** tool error, **130** interrupted (Ctrl+C kills the browser and
 the `--serve` child before exiting).
 Console output is ASCII-only (cp1251 safe).
+
+## Agent contract (v1)
+
+Every `report.json` carries an additive `contract` block conforming to
+`contract/agent-contract-v1.schema.json` — the normalized envelope the whole audit line of
+this product emits, so a coding agent parses one schema across tools and runs:
+
+- `findings[].key` — sha256 of rule + location + message template (digit runs of 4+ masked),
+  so the same finding keeps the same key across runs: the loop can distinguish
+  "still broken" from "newly broken" and prove convergence.
+- `findings[].action` — what closes this finding: `manual`, `re-pin`, `config-ignore`,
+  `investigate` (`apply-fix` is reserved for tools with a fixer; web findings honestly
+  carry `fixable: false`).
+- `nextActions[]` — the machine next step after this run (e.g. the `--update --note` re-pin
+  command when goldens failed).
+
+The schema canon lives in this repo; `wtf-desktop-ui-audit` vendors a copy pinned by
+sha256 test, and both sides validate their output against shared examples
+(`contract/examples/`). Evolution is additive only.
 
 ## GitHub Actions
 
