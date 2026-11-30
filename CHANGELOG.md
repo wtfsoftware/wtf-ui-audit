@@ -5,6 +5,22 @@ Tool version is stamped into every `report.json` as `toolVersion` and printed by
 directory updates all of them at once; check what a given report was produced
 with via its `toolVersion`.
 
+## 0.9.0 - 2026-11-30
+
+Renamed to **wtf-web-ui-audit**: the tool family is split by the UI it audits —
+this tool gates web, its sibling
+[wtf-desktop-ui-audit](https://github.com/wtfsoftware/wtf-desktop-ui-audit) gates
+.NET desktop apps; both stamp the same report identity style.
+
+- **Breaking**: command and bins `wtf-ui-audit`/`wtf-ui-audit-mcp` →
+  `wtf-web-ui-audit`/`wtf-web-ui-audit-mcp`, npm package `wtf-ui-audit` → `wtf-web-ui-audit`,
+  MCP server name `wtf-ui-audit` → `wtf-web-ui-audit`, MCP tool names `ui_audit_*` →
+  `web_ui_audit_*`, env `UI_AUDIT_MCP_TIMEOUT_MS` → `WEB_UI_AUDIT_MCP_TIMEOUT_MS`, and the
+  SARIF driver / JUnit classname / console / HTML identity is the kebab brand.
+- **Kept for consumers**: every file contract — `ui-audit.config.json`, `ui-audit-report/`,
+  `ui-audit.baseline.json`, `.ui-audit-auth.json` — existing reports and baselines stay valid.
+- README cross-links the desktop sibling.
+
 ## 0.8.0 - 2026-11-30
 
 Third- and fourth-pass review fixes — gate precision, honest CI output, an agent-safe
