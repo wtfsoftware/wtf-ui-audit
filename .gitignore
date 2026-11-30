@@ -1,4 +1,5 @@
 node_modules/
+.gitnexus/
 .stryker-tmp/
 reports/
 stryker-tmp/
