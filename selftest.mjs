@@ -284,6 +284,10 @@ const rPerf = await run(perfCfg);
 const perfGood = readReport('p-out').pages[0];
 check(rPerf.status === 1 && perfGood.heuristics.some((h) => h.rule === 'perf-budget'), `lcpMs:1 budget fails (exit ${rPerf.status})`);
 check(perfGood.perf && perfGood.perf.lcp > 0, 'LCP observed via buffered observer');
+const rPerfHeur = await run(perfCfg, ['--fail-on', 'heur']);
+check(rPerfHeur.status === 0, `--fail-on heur ignores a perf-budget breach (exit ${rPerfHeur.status})`);
+const rPerfOn = await run(perfCfg, ['--fail-on', 'perf']);
+check(rPerfOn.status === 1, `--fail-on perf gates a perf-budget breach (exit ${rPerfOn.status})`);
 
 // ---- colorScheme + reducedMotion variants ----
 const darkCfg = mkCfg('dark', { baseUrl: base, viewport: vp, goldenDir: 'd-goldens', outDir: 'd-out', pages: [goodDef], colorScheme: 'dark' });

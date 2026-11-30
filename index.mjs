@@ -832,22 +832,27 @@ async function runVariant(v) {
   const warnCount = entry.axe.filter((f) => f.level === 'warn').length + entry.heuristics.filter((f) => f.level === 'warn').length + entry.consoleErrors.filter((f) => f.level === 'warn').length;
   entry.offCount = entry.axe.filter((f) => f.level === 'off').length + entry.heuristics.filter((f) => f.level === 'off').length + entry.consoleErrors.filter((f) => f.level === 'off').length;
   // new findings counted per kind (baseline keys are `vkey|kind|rule`; page names
-  // are [A-Za-z0-9._-]-checked so the split position is unambiguous)
-  let newByKind = { axe: entry.axe.filter(isErr).length, heur: entry.heuristics.filter(isErr).length, net: entry.consoleErrors.filter(isErr).length };
+  // are [A-Za-z0-9._-]-checked so the split position is unambiguous).
+  // perf-budget lives in the heuristics list but gates as its own 'perf' kind
+  const isPerf = (x) => x.rule === 'perf-budget';
+  const heurErr = entry.heuristics.filter((x) => isErr(x) && !isPerf(x));
+  const perfErr = entry.heuristics.filter((x) => isErr(x) && isPerf(x));
+  let newByKind = { axe: entry.axe.filter(isErr).length, heur: heurErr.length, perf: perfErr.length, net: entry.consoleErrors.filter(isErr).length };
   if (baselineEntries) {
     const keys = [
       ...entry.axe.filter(isErr).map((x) => baselineKey(v.key, 'axe', x.id)),
-      ...entry.heuristics.filter(isErr).map((x) => baselineKey(v.key, 'heur', x.rule)),
+      ...heurErr.map((x) => baselineKey(v.key, 'heur', x.rule)),
+      ...perfErr.map((x) => baselineKey(v.key, 'perf', x.rule)),
       ...entry.consoleErrors.filter(isErr).map((x) => baselineKey(v.key, 'net', stabilizeNetKey(x.message))),
     ];
     const applied = applyBaseline(baselineEntries, keys);
-    newByKind = { axe: 0, heur: 0, net: 0 };
+    newByKind = { axe: 0, heur: 0, perf: 0, net: 0 };
     for (const k of applied.newFindings) newByKind[k.split('|')[1]]++;
     entry.baselineFixed = applied.fixed;
   }
   // --fail-on picks which kinds actually gate; newFindings reports the gated number
   const kindOn = (k) => !failKinds || failKinds.has(k);
-  entry.newFindings = args.updateBaseline ? 0 : ['axe', 'heur', 'net'].reduce((n, k) => n + (kindOn(k) ? newByKind[k] : 0), 0);
+  entry.newFindings = args.updateBaseline ? 0 : ['axe', 'heur', 'perf', 'net'].reduce((n, k) => n + (kindOn(k) ? newByKind[k] : 0), 0);
 
   // drop 'off' findings from the report: configured away, invisible everywhere
   entry.axe = entry.axe.filter((f) => f.level !== 'off');

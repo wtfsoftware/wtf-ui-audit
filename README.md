@@ -145,9 +145,11 @@ node ../wtf-ui-audit/index.mjs --capture-login http://localhost:3000/login --ser
 A single bare argument is the URL under audit (same as `--base-url`; giving both
 with different values is an error).
 
-`--fail-on <categories>` (comma-separated `axe|heur|net|golden|page`) restricts which
+`--fail-on <categories>` (comma-separated `axe|heur|perf|net|golden|page`) restricts which
 kinds can flip the exit code — e.g. `--fail-on axe,golden` gates contrast and pixels
-while a team burns down console noise. `report.json`'s `newFindings` reports the gated
+while a team burns down console noise. Perf-budget breaches are their own `perf` kind
+(not `heur`): layout quality and capacity can be gated independently.
+`report.json`'s `newFindings` reports the gated
 number, so the report always matches the verdict. `--validate` resolves the config,
 checks that a configured `storageState` file and every file-mode page source exist, and
 prints the page/variant counts without starting a browser — a cheap CI check that the

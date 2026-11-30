@@ -717,15 +717,16 @@ describe('parseFailOn (--fail-on categories)', () => {
   it('accepts comma lists, trims spaces, returns a Set', () => {
     expect(parseFailOn('axe, golden')).toEqual(new Set(['axe', 'golden']));
     expect(parseFailOn('net')).toEqual(new Set(['net']));
+    expect(parseFailOn('perf')).toEqual(new Set(['perf']));
   });
   it('exact rejections: empty list and unknown category', () => {
-    expect(() => parseFailOn('')).toThrow(new Error('--fail-on needs at least one of axe|heur|net|golden|page'));
-    expect(() => parseFailOn(' , ')).toThrow(new Error('--fail-on needs at least one of axe|heur|net|golden|page'));
-    expect(() => parseFailOn()).toThrow(new Error('--fail-on needs at least one of axe|heur|net|golden|page'));
-    expect(() => parseFailOn('axe,nope')).toThrow(new Error('--fail-on: unknown category "nope" (axe|heur|net|golden|page)'));
+    expect(() => parseFailOn('')).toThrow(new Error('--fail-on needs at least one of axe|heur|perf|net|golden|page'));
+    expect(() => parseFailOn(' , ')).toThrow(new Error('--fail-on needs at least one of axe|heur|perf|net|golden|page'));
+    expect(() => parseFailOn()).toThrow(new Error('--fail-on needs at least one of axe|heur|perf|net|golden|page'));
+    expect(() => parseFailOn('axe,nope')).toThrow(new Error('--fail-on: unknown category "nope" (axe|heur|perf|net|golden|page)'));
   });
   it('FAIL_KINDS matches the documented categories', () => {
-    expect(FAIL_KINDS).toEqual(['axe', 'heur', 'net', 'golden', 'page']);
+    expect(FAIL_KINDS).toEqual(['axe', 'heur', 'perf', 'net', 'golden', 'page']);
   });
   it('CLI flags: --fail-on value and --validate flag parse; removed --mcp is rejected', () => {
     expect(parseArgs(['--fail-on', 'axe,net']).failOn).toBe('axe,net');
@@ -1070,6 +1071,7 @@ describe('MCP: mcpHandle protocol dispatch', () => {
 describe('USAGE mentions the new surface', () => {
   it('--crawl and the MCP server appear in --help', () => {
     expect(USAGE).toContain('--crawl <1..200>');
+    expect(USAGE).toContain('--fail-on <axe|heur|perf|net|golden|page>');
     expect(USAGE).toContain('wtf-ui-audit-mcp');
   });
   it('parseArgs accepts --crawl with a value only', () => {
@@ -1095,7 +1097,7 @@ describe('MCP contract pins', () => {
             config: { type: 'string', description: 'Path to ui-audit.config.json (default: ./ui-audit.config.json)' },
             pages: { type: 'string', description: 'Comma-separated page names to audit (subset)' },
             serve: { type: 'string', description: 'Command that starts the dev/preview server to audit' },
-            failOn: { type: 'string', description: 'Comma-separated kinds that can fail the run: axe|heur|net|golden|page' },
+            failOn: { type: 'string', description: 'Comma-separated kinds that can fail the run: axe|heur|perf|net|golden|page' },
             crawl: { type: 'integer', description: 'Also audit same-origin links found on the pages (1..200)', minimum: 1, maximum: 200 },
             out: { type: 'string', description: 'Directory for the report and screenshots (default: outDir from config)' },
             concurrency: { type: 'integer', description: 'Browser contexts in parallel (1..8)', minimum: 1, maximum: 8 },

@@ -75,7 +75,9 @@ export function parseArgs(argv) {
 }
 
 // --fail-on categories: which failure kinds actually flip the exit code.
-export const FAIL_KINDS = ['axe', 'heur', 'net', 'golden', 'page'];
+// 'perf' is separate from 'heur': budget breaches are capacity signals, teams
+// gate layout findings and perf budgets independently.
+export const FAIL_KINDS = ['axe', 'heur', 'perf', 'net', 'golden', 'page'];
 export function parseFailOn(value) {
   const kinds = String(value ?? '').split(',').map((s) => s.trim()).filter(Boolean);
   if (kinds.length === 0) throw new Error(`--fail-on needs at least one of ${FAIL_KINDS.join('|')}`);
@@ -86,7 +88,7 @@ export function parseFailOn(value) {
 export const USAGE =
   'usage: wtf-ui-audit [url] [--config ui-audit.config.json] [--pages a,b] [--update] [--update-baseline] ' +
   '[--serve "<start cmd>"] [--base-url <url>] [--out <dir>] [--concurrency N] [--init] ' +
-  '[--capture-login <url|path>] [--headless] [--fail-on <axe|heur|net|golden|page>] [--validate] [--version]\n' +
+  '[--capture-login <url|path>] [--headless] [--fail-on <axe|heur|perf|net|golden|page>] [--validate] [--version]\n' +
   '       wtf-ui-audit [url] --crawl <1..200>    # also audit same-origin links found on the pages\n' +
   '       wtf-ui-audit-mcp                       # MCP server (stdio): ui_audit_run / ui_audit_validate';
 
@@ -564,7 +566,7 @@ export const MCP_TOOLS = [
         config: { type: 'string', description: 'Path to ui-audit.config.json (default: ./ui-audit.config.json)' },
         pages: { type: 'string', description: 'Comma-separated page names to audit (subset)' },
         serve: { type: 'string', description: 'Command that starts the dev/preview server to audit' },
-        failOn: { type: 'string', description: 'Comma-separated kinds that can fail the run: axe|heur|net|golden|page' },
+        failOn: { type: 'string', description: 'Comma-separated kinds that can fail the run: axe|heur|perf|net|golden|page' },
         crawl: { type: 'integer', description: 'Also audit same-origin links found on the pages (1..200)', minimum: 1, maximum: 200 },
         out: { type: 'string', description: 'Directory for the report and screenshots (default: outDir from config)' },
         concurrency: { type: 'integer', description: 'Browser contexts in parallel (1..8)', minimum: 1, maximum: 8 },

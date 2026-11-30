@@ -17,7 +17,7 @@ inputs:
     description: 'Comma-separated page names to audit (default: all configured pages).'
     default: ''
   fail-on:
-    description: 'Only these finding kinds fail the gate (comma list of: axe|heur|net|golden|page). Empty = all kinds.'
+    description: 'Only these finding kinds fail the gate (comma list of: axe|heur|perf|net|golden|page). Empty = all kinds.'
     default: ''
   crawl:
     description: Crawl budget N (1..200) - also audit same-origin links discovered during the run.
