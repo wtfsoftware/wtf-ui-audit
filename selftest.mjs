@@ -357,8 +357,12 @@ const rLinksOff = await run(linksOffCfg);
 check(rLinksOff.status === 0 && !readReport('lo-out').pages[0].heuristics.some((h) => h.rule === 'broken-link'), 'checkLinks default off: dead link ignored');
 
 // ---- CLS budget: shifting page fails, observer sums layout shifts ----
+// settleMs must exceed the fixture's 400ms shift timer: sampling happens at the end
+// of the settle window, and on a fast runner a short chain reached perf-read before
+// the shift fired - a true zero for that window that silently passed the budget
+// (verified: windows-latest CI run, cls=0 exit 0 while the same sha passed elsewhere)
 const clsCfg = mkCfg('cls', {
-  baseUrl: base, viewport: vp, goldenDir: 'c-goldens', outDir: 'c-out',
+  baseUrl: base, viewport: vp, settleMs: 800, goldenDir: 'c-goldens', outDir: 'c-out',
   pages: [{ name: 'shift', path: '/shift.html' }], budget: { cls: 0.0001 },
 });
 const rCls = await run(clsCfg);
