@@ -13,7 +13,7 @@
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 
-This project is indexed by GitNexus as **wtf-ui-audit** (458 symbols, 1879 relationships, 5 execution flows).
+This project is indexed by GitNexus as **wtf-web-ui-audit** (577 symbols, 2221 relationships, 5 execution flows).
 
 > Index stale? Run `node .gitnexus/run.cjs analyze --index-only` from the project root — it auto-selects an available runner. No `.gitnexus/run.cjs` yet? Bootstrap with `npx`, `bunx`, or `pnpm dlx` — e.g. `bunx gitnexus@latest analyze` (npm 11 npx crash; #1939).
 
@@ -37,10 +37,10 @@ This project is indexed by GitNexus as **wtf-ui-audit** (458 symbols, 1879 relat
 
 | Resource | Use for |
 | --- | --- |
-| `gitnexus://repo/wtf-ui-audit/context` | Codebase overview, check index freshness |
-| `gitnexus://repo/wtf-ui-audit/clusters` | All functional areas |
-| `gitnexus://repo/wtf-ui-audit/processes` | All execution flows |
-| `gitnexus://repo/wtf-ui-audit/process/{name}` | Step-by-step execution trace |
+| `gitnexus://repo/wtf-web-ui-audit/context` | Codebase overview, check index freshness |
+| `gitnexus://repo/wtf-web-ui-audit/clusters` | All functional areas |
+| `gitnexus://repo/wtf-web-ui-audit/processes` | All execution flows |
+| `gitnexus://repo/wtf-web-ui-audit/process/{name}` | Step-by-step execution trace |
 
 ## CLI
 
