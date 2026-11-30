@@ -743,6 +743,100 @@ check(
 check(byId[5]?.error?.code === -32601, `unknown method answers -32601 (got ${JSON.stringify(byId[5]?.error)})`);
 check(mcpMsgs.every((m) => !m.id || m.result || m.error), 'every request gets exactly one response; notifications none');
 
+// ---- MCP transport: audits serialize on one serve port, cancellation kills the
+// child tree, progress notifications stream during a call, timeout reaps ----
+const mpProbe = net.createServer();
+await new Promise((ok) => mpProbe.listen(0, '127.0.0.1', ok));
+const mpPort = mpProbe.address().port;
+await new Promise((ok) => mpProbe.close(ok));
+const mpSrv = path.join(tmp, 'mcpserve.cjs');
+const ovlMark = path.join(tmp, 'serve-overlap.flag');
+fs.rmSync(ovlMark, { force: true });
+// the loser of a port race writes an overlap marker: --serve must never have two
+// audits on one port at once, because a loser whose bind failed would silently
+// audit whatever server happens to own the port (waitForUrl fetches first)
+fs.writeFileSync(mpSrv, `const http=require('node:http'),fs=require('node:fs');const page='<!doctype html><html lang="en"><head><meta charset="utf-8"><title>mp</title></head><body><main><h1>mp</h1></main></body></html>';http.createServer((q,r)=>{r.writeHead(200,{'content-type':'text/html'});r.end(page);}).on('error',(e)=>{fs.writeFileSync(${JSON.stringify(ovlMark)},String(e.code));}).listen(${mpPort},'127.0.0.1');`);
+const mpCfg = mkCfg('mcp-serve', { baseUrl: `http://127.0.0.1:${mpPort}`, viewport: vp, goldenDir: 'ms-goldens', outDir: 'ms-out', pages: [{ name: 'mp', path: '/' }] });
+const mpServe = `"${process.execPath}" "${mpSrv}"`;
+const slowCfg = mkCfg('mcp-slow', { baseUrl: base, viewport: vp, goldenDir: 'mslow-goldens', outDir: 'mslow-out', settleMs: 20000, pages: [goodDef] });
+const tSend = {};
+const mpLog = await new Promise((res) => {
+  const c = spawn(process.execPath, [path.join(here, 'mcp-server.mjs')], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env } });
+  const msgs = [];
+  const t = { cancelResp: 0 };
+  let closed = false;
+  const done = () => {
+    if (closed) return;
+    closed = true;
+    c.kill();
+    res({ msgs, t });
+  };
+  c.stdout.on('data', (d) => {
+    for (const l of String(d).split('\n').filter(Boolean)) {
+      const m = JSON.parse(l);
+      if (m.id === 4) t.cancelResp = Date.now();
+      msgs.push(m);
+    }
+    const ids = new Set(msgs.filter((m) => m.id !== undefined).map((m) => m.id));
+    if ([1, 2, 3, 4].every((i) => ids.has(i))) done();
+  });
+  const send = (o) => {
+    if (o.id !== undefined) tSend[o.id] = Date.now();
+    c.stdin.write(`${JSON.stringify(o)}\n`);
+  };
+  send({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {} } });
+  send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  // two audits on one serve port: serialized both get a server; racing, one dies on EADDRINUSE
+  send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ui_audit_run', arguments: { config: mpCfg, serve: mpServe } } });
+  send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'ui_audit_run', arguments: { config: mpCfg, serve: mpServe } } });
+  send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'ui_audit_validate', arguments: { config: mpCfg }, _meta: { progressToken: 'tok-1' } } });
+  send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'ui_audit_run', arguments: { config: slowCfg } } });
+  setTimeout(() => send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 4 } }), 1500);
+  setTimeout(done, 180000);
+});
+const mpById = Object.fromEntries(mpLog.msgs.filter((m) => m.id !== undefined).map((m) => [m.id, m]));
+const mpText = (m) => m?.result?.content?.[0]?.text ?? '';
+check(
+  mpById[1]?.result?.isError === false && mpById[2]?.result?.isError === false && mpText(mpById[2]).includes('TOTAL pages=1') && !fs.existsSync(ovlMark),
+  `two MCP audits on one serve port never overlap on the port (id1 isError=${mpById[1]?.result?.isError} id2 isError=${mpById[2]?.result?.isError} overlap flag present=${fs.existsSync(ovlMark)})`,
+);
+const tokIdx = mpLog.msgs.findIndex((m) => m.method === 'notifications/progress' && m.params?.progressToken === 'tok-1');
+const id3Idx = mpLog.msgs.findIndex((m) => m.id === 3);
+check(
+  tokIdx >= 0 && id3Idx >= 0 && tokIdx < id3Idx,
+  `tools/call with progressToken streams notifications/progress before its response (progress idx=${tokIdx} resp idx=${id3Idx})`,
+);
+const cancelMs = mpLog.t.cancelResp - (tSend[4] ?? Infinity);
+check(
+  mpById[4]?.result?.isError === true && cancelMs < 20000,
+  `notifications/cancelled kills the running audit fast (${cancelMs}ms, isError=${mpById[4]?.result?.isError})`,
+);
+check(mpLog.msgs.every((m) => !m.id || m.result || m.error), 'MCP transport: every request exactly one response; notifications none');
+const toMsgs = await new Promise((res) => {
+  const c = spawn(process.execPath, [path.join(here, 'mcp-server.mjs')], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, UI_AUDIT_MCP_TIMEOUT_MS: '300' } });
+  let out = '';
+  let closed = false;
+  const done = () => {
+    if (closed) return;
+    closed = true;
+    c.kill();
+    res(out.split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  };
+  c.stdout.on('data', (d) => {
+    out += d;
+    if (out.includes('"id":2')) done();
+  });
+  const send = (o) => c.stdin.write(`${JSON.stringify(o)}\n`);
+  send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {} } });
+  send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'ui_audit_run', arguments: { config: mcpCfg } } });
+  setTimeout(done, 60000);
+});
+const toResp = toMsgs.find((m) => m.id === 2);
+check(
+  toResp?.result?.isError === true && mpText(toResp).includes('MCP timeout after 300ms'),
+  `UI_AUDIT_MCP_TIMEOUT_MS reaps a wedged audit and says so (got ${JSON.stringify(mpText(toResp).slice(-90))})`,
+);
+
 server.close();
 console.log(failed === 0 ? 'SELFTEST OK' : `SELFTEST FAILED count=${failed}`);
 process.exit(failed === 0 ? 0 : 1);

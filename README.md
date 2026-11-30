@@ -181,8 +181,13 @@ goldens resolve like a local run. Register it in any MCP client:
 
 A tool call spawns the CLI as a child and kills its whole process tree after
 `UI_AUDIT_MCP_TIMEOUT_MS` (default 600000) — a wedged audit cannot hold the server.
-The audit always runs headless (`--headless` only affects `--capture-login`), so the
-tool surface carries no headless knob.
+Audits **serialize**: two concurrent runs would fight over one `--serve` port and
+interleave writes into the same `outDir`, so tool calls queue while lightweight
+requests (`initialize`, `tools/list`, `ping`) keep answering immediately. A call sent
+with `_meta.progressToken` gets `notifications/progress` while the audit streams, and
+`notifications/cancelled` kills the running audit's process tree and answers the request
+as an error. The audit always runs headless (`--headless` only affects `--capture-login`),
+so the tool surface carries no headless knob.
 
 `--capture-login <url|path>` opens the page in a **visible** browser so you can log
 in by hand, then saves the resulting cookies/localStorage to the config's

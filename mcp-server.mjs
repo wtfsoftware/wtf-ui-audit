@@ -29,7 +29,7 @@ function killTree(child) {
   }
 }
 
-function runCli(argv) {
+function runCli(argv, hooks = {}) {
   return new Promise((resolve, reject) => {
     // detached (POSIX): index.mjs leads a process group so its server/browser
     // grandchildren are inside the group kill above; Windows needs no group.
@@ -39,9 +39,13 @@ function runCli(argv) {
       windowsHide: true,
       detached: process.platform !== 'win32',
     });
+    hooks.onChild?.(child);
     let stdout = '';
     let stderr = '';
-    child.stdout.on('data', (d) => (stdout += d));
+    child.stdout.on('data', (d) => {
+      stdout += d;
+      hooks.onStdout?.(d);
+    });
     child.stderr.on('data', (d) => (stderr += d));
     let timedOut = false;
     // an audit of a crawl run can legitimately take many minutes; a wedged
@@ -62,6 +66,48 @@ function runCli(argv) {
 }
 
 const send = (obj) => process.stdout.write(`${JSON.stringify(obj)}\n`);
+
+// Tool calls serialize: two audits racing each other fight over one --serve
+// port (the loser dies on EADDRINUSE) and interleave writes into the same
+// outDir. Lightweight requests (initialize, ping, tools/list) never touch the
+// queue and answer immediately even while an audit runs.
+let queue = Promise.resolve();
+const serialize = (fn) => {
+  const run = queue.then(fn);
+  queue = run.then(
+    () => {},
+    () => {},
+  );
+  return run;
+};
+// JSON-RPC id -> running child, so notifications/cancelled can reap it;
+// ids cancelled while still queued are killed the moment their child spawns.
+const inflight = new Map();
+const cancelled = new Set();
+
+function makeRunCli(msg) {
+  const token = msg?.params?._meta?.progressToken;
+  let chunks = 0;
+  return (argv) =>
+    serialize(async () => {
+      if (cancelled.delete(msg.id)) throw new Error('request cancelled before it started');
+      return runCli(argv, {
+        onChild: (child) => {
+          inflight.set(msg.id, child);
+          if (cancelled.delete(msg.id)) killTree(child);
+        },
+        // MCP progress notifications: chunk count while the audit runs, so a
+        // client with a short request timeout can watch liveness instead of guessing
+        onStdout: token
+          ? () => send({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: token, progress: ++chunks } })
+          : undefined,
+      });
+    }).finally(() => {
+      inflight.delete(msg.id);
+      cancelled.delete(msg.id);
+    });
+}
+
 createInterface({ input: process.stdin }).on('line', async (line) => {
   if (!line.trim()) return;
   let msg;
@@ -71,8 +117,15 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
     send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error: not JSON' } });
     return;
   }
+  if (msg && msg.method === 'notifications/cancelled') {
+    const rid = msg?.params?.requestId;
+    const child = inflight.get(rid);
+    if (child) killTree(child);
+    else cancelled.add(rid);
+    return;
+  }
   try {
-    const res = await mcpHandle(msg, { version: VERSION, runCli });
+    const res = await mcpHandle(msg, { version: VERSION, runCli: makeRunCli(msg) });
     if (res) send(res);
   } catch (e) {
     send({ jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32603, message: String((e && e.message) || e) } });
