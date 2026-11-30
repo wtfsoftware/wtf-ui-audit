@@ -516,6 +516,16 @@ check(
   `golden captured the shadow-root image decoded and painted (rgba=${siGold.data[siPx]},${siGold.data[siPx + 1]},${siGold.data[siPx + 2]})`,
 );
 
+// ---- axe audits iframe documents, not just the main frame ----
+const aiCfg = mkCfg('ai', { baseUrl: base, viewport: vp, goldenDir: 'ai-goldens', outDir: 'ai-out', checkFocus: false, pages: [{ name: 'axeiframe', path: '/axeiframe.html' }] });
+const rAi = await run(aiCfg);
+const aiPage = readReport('ai-out').pages[0];
+const aiLabel = (aiPage.axe ?? []).find((a) => a.id === 'label');
+check(
+  rAi.status === 1 && aiLabel && aiLabel.nodes.join(' ').includes('axeinner.html'),
+  `axe finds the unlabeled input inside the iframe, tagged with its url (exit ${rAi.status}) nodes=${JSON.stringify(aiLabel?.nodes ?? null)}`,
+);
+
 // ---- shadow DOM: heuristics pierce open shadow roots ----
 const shCfg = mkCfg('sh', { baseUrl: base, viewport: vp, goldenDir: 'sh-goldens', outDir: 'sh-out', pages: [{ name: 'shadow', path: '/shadow.html' }] });
 const rSh = await run(shCfg);

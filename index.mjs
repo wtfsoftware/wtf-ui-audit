@@ -662,6 +662,36 @@ async function runVariant(v) {
         nodes: v.nodes.map((n) => (Array.isArray(n.target) ? n.target.join(' ') : String(n.target)).slice(0, 120)),
         level: sev(v.id),
       }));
+      // axe in every frame too: addScriptTag only reaches the main frame, so widget
+      // embeds were the blind spot (an unlabeled input inside an iframe stayed
+      // invisible). Gone/restricted frames may throw and are skipped; findings are
+      // tagged with the frame url because the CSS target alone is ambiguous there.
+      for (const fr of page.frames()) {
+        if (fr === page.mainFrame()) continue;
+        let fv;
+        try {
+          await fr.addScriptTag({ path: AXE_PATH });
+          fv = await withTimeout(
+            fr.evaluate(
+              async ({ tags, exclude }) => window.axe.run(exclude.length ? { exclude } : document, { runOnly: { type: 'tag', values: tags } }),
+              { tags: axeTags, exclude: axeExclude },
+            ),
+            evMs,
+            `axe.run (${fr.url()})`,
+          );
+        } catch {
+          continue; // about:blank, detached or restricted frames: keep auditing the rest
+        }
+        for (const viol of fv.violations) {
+          entry.axe.push({
+            id: viol.id,
+            impact: viol.impact ?? 'unknown',
+            helpUrl: viol.helpUrl ?? '',
+            nodes: viol.nodes.map((n) => `${Array.isArray(n.target) ? n.target.join(' ') : String(n.target)} [iframe ${fr.url()}]`.slice(0, 160)),
+            level: sev(viol.id),
+          });
+        }
+      }
       // Tab once so the browser marks keyboard modality: without it
       // :focus-visible never matches after programmatic focus().
       if (checkFocus) await page.keyboard.press('Tab').catch(() => {});

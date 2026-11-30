@@ -227,7 +227,10 @@ URL-less Chromium summary line is dropped so one failure never counts twice, and
 severity via `rules.net`; `broken-link` (opt-in `checkLinks`); perf budgets
 (`lcpMs`, `ttfbMs`, `loadMs`, `cls`); golden screenshot diff. Layout heuristics
 pierce **open shadow roots** (lit/stencil components are not a blind spot) and run
-in every **iframe** (findings tagged with the frame url). The focus scan covers up
+in every **iframe** (findings tagged with the frame url). The **axe** engine runs
+in every frame too — an unlabeled input inside an embed is caught where a
+main-frame-only audit saw nothing (gone or restricted frames are skipped). The
+focus scan covers up
 to 1000 elements per frame; a capped scan reports `focus unchecked=N` instead of
 passing as complete. The tap-target scans (size and spacing) are capped at 1000
 elements per frame the same way — an uncapped O(n²) spacing scan on a target-heavy
