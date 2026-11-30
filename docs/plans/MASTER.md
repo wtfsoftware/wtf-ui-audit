@@ -174,6 +174,43 @@ argos-ci.com/docs+self-hosting оговорка, pricing Hobby/Pro.
 3. Пакет контрактности (S-строки выше) + CI hygiene — одним чистым коммитом-пачкой.
 4. Продуктовые M-строки (GitHub Action, `axeExclude`) — по явному решению, как принятое правило для L.
 
+### Ревью v0.7.0 — третий проход (2026-11-30): новые области улучшения
+
+Гейты на момент ревью: vitest 150/150, полный e2e selftest зелёный, Stryker 100.00, CI v0.7.0 (`dc7db90`) success.
+Каждая net-строка подтверждена живым прогоном (проба: `C:\TEMP\opencode\netprobe.mjs`, страница с abort-fetch и
+404-картинкой; проба MCP: `mcpconc.mjs`).
+
+**Дефекты честности сигнала / robustness**
+
+| Источник | Описание | Оценка | Статус |
+|---|---|---|---|
+| index.mjs:570-574 | **F3: намеренная отмена запроса = net-находка.** `requestfailed` с `net::ERR_ABORTED` (AbortController при unmount в SPA, убранный из DOM lazy-ресурс, навигация с in-flight XHR) — штатное поведение, а гейт краснеет: проба — `fetch('/slow')` + abort → `http://127.0.0.1:8931/slow net::ERR_ABORTED`, level error, exit 1. Фикс-кандидат: не фильтровать молча, а решить класс (исключить ERR_ABORTED как favicon, или понизить до warn) | S | open |
+| index.mjs:575-584 | **F4: один 404 под-ресурса считается дважды.** Утверждение в комментарии «fire neither console» не соответствует живому Chromium: проба — missing.png даёт И `Failed to load resource: the server responded with a status of 404 (Not Found)` (console), И `…/missing.png -> HTTP 404` (response-слушатель). Generic-строка без URL одинакова для всех 404 → Set схлопывает их в одну, а baseline-ключ по ней («есть где-то 404») перекрывается с точными ключами resFail; счётчик `net=` завышен. Фикс-кандидат: отбрасывать generic-сообщение в console-слушателе (покрытие уже даёт response-слушатель), попутно убрать протухший комментарий | S | open |
+| mcp-server.mjs:65-80 | **MCP: нет сериализации tool-calls — два одновременных `ui_audit_run` пишут в один outDir/goldens.** readline-цикл диспетчерит каждую строку async без очереди (проба: ping обслужен на t=509ms при висящем run с ответом на t=1939ms) → параллельные прогоны перетирают `report.*`, при `--update` гонятся за один golden-файл, при `--serve` второй падает на занятом порту (шумно, но три «одновременно» от агента — рабочий сценарий). Фикс-кандидат: очередь исполнения (или busy-ответ) либо уникальный суффикс outDir на вызов | S-M | open |
+| mcp-server.mjs, lib.mjs:mcpHandle | MCP не шлёт `notifications/progress` на долгом run и не обрабатывает `notifications/cancelled`: агент слеп до 10 мин и не может отменить прогон — при клиентском таймауте ребёнок доживает до tree-kill. Фикс-кандидат: прогресс по строкам stdout CLI + отмена через killTree | S-M | open |
+| index.mjs:932, 936-938 | `report.json`/`report.html`/`report.junit.xml` и **baseline** пишутся `writeFileSync` на место — против собственного правила published-files-atomic; crash посреди записи портит ratchet-файл в репозитории пользователя (контракт). Фикс: tmp + `fs.renameSync` (тот же volume) | S | open |
+| index.mjs:181-206 | `small-target`/`target-spacing` без капа: spacing — O(n²) по всем целям; на гипермаркете целей (10k контролов) `collectHeuristics` упирается в `evaluateTimeoutMs` и вся страница становится page-error (хуже старой фокус-усечки). У focus уже есть паттерн кап+`focusSkipped` — применить так же к обеим проверкам | S | open |
+| lib.mjs:471-485 | `ghLines` молча обрывается на 50 аннотациях — CI-лог не говорит, что часть подавлена; добавить строку-маркер усечения | S (tiny) | open |
+| lib.mjs:438 | JUnit `<testsuite tests= failures=>` без атрибута `skipped=` — Maven-стиль consumers читают атрибут, `<skipped/>`-дети есть; добавить атрибутом для совместимости | S (tiny) | open |
+| action.yml:20 | Вход `fail-on` документировал несуществующие категории `all|perf` (`parseFailOn` их отвергает exit 2) — phantom-control в документации surface | S | done: описание приведено к фактическим `axe|heur|net|golden|page` (коммит следующей пачки) |
+
+**Контракт и тестируемость**
+
+| Источник | Описание | Оценка | Статус |
+|---|---|---|---|
+| lib.mjs:58, index.mjs:697-713 | Perf-budget находки относятся kind `heur` — отдельно гейтить бюджеты нельзя (`--fail-on golden` гасит и perf). Спрос уже виден: описание action.yml само выдумало несуществующий `perf`. Кандидат: собственный kind `perf` в FAIL_KINDS (public contract — по явному решению) | S-M | open |
+| mcp-server.mjs | Транспорт (framing, timeout tree-kill, error-пути) не тестируется вовсе — под гейтом только чистая `mcpHandle`; добавит в selftest stdio-e2e (initialize + `ui_audit_validate` без браузера + проверка kill-сообщения на крошечном `UI_AUDIT_MCP_TIMEOUT_MS`) | S | open |
+| index.mjs (весь) | Наследие строки 122: модуль исполняет CLI на import → оркестрация (pool, waitForUrl, цепочка launchBrowser, crawl-раунды) недоступна юнитам. Шаг 1: c8-coverage поверх selftest с числом в CI; шаг 2: вынести чистые хелперы в lib под мутгейт | M | open |
+| README / skill | После `npm publish` (строка 124) добавить установку из npm (`npm i -g wtf-ui-audit`) в README и skill — сейчас оба ведут git-clone-путь | S (ждёт 124) | open |
+| ~/.config/opencode/skills/ui-audit | Глобальный skill отстал от v0.7.0 (не было: `axeExclude`, MCP `out`/`concurrency`, `UI_AUDIT_MCP_TIMEOUT_MS`, always-headless, focus-кап, net-нормализация ключей, HTML-честность, GitHub Action, `--validate` файлов) — правило same-commit-docs из AGENTS.md | S | done: skill синхронизирован (коммит следующей пачки) |
+
+**Приоритетная очередь этого прохода**
+
+1. F3 + F4 (S, ложные/двойные net-сигналы — точность гейта = продукт).
+2. MCP: очередь tool-calls + progress/cancel (S-M, агентная стратегия — главный внешний трек).
+3. Атомарная запись baseline/отчётов + капы target-проверок + tiny-пакет (S, одним коммитом).
+4. Kind `perf` в `--fail-on` и coverage-шаги index.mjs — по явным решениям (public contract / M).
+
 ### Приоритетная очередь
 
 1. D1 + D2 + строгие ключи конфига + LICENSE (все S, активные дефекты). — done 0.5.0
