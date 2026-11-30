@@ -170,7 +170,7 @@ check(rbogus.status === 2 && /unknown flag/.test(rbogus.stderr), 'unknown flag r
 // ---- version visibility: --version flag + toolVersion stamped in report.json ----
 const pkgVer = JSON.parse(fs.readFileSync(path.join(here, 'package.json'), 'utf8')).version;
 const rv = await run(b1Cfg, ['--version']);
-check(rv.status === 0 && rv.stdout.trim() === `wtf-ui-audit ${pkgVer}`, `--version prints ${pkgVer} (exit ${rv.status})`);
+check(rv.status === 0 && rv.stdout.trim() === `wtf-web-ui-audit ${pkgVer}`, `--version prints ${pkgVer} (exit ${rv.status})`);
 check(rep3.toolVersion === pkgVer, 'report.json records toolVersion');
 check(/BROWSER \S+/.test(r1.stdout), 'run reports which browser it launched');
 
@@ -309,7 +309,7 @@ check(rConc.status === 1 && /TOTAL pages=3/.test(rConc.stdout), 'concurrency 3 r
 // ---- GitHub annotations ----
 const ghCfg = mkCfg('gh', { baseUrl: base, viewport: vp, goldenDir: 'g-goldens', outDir: 'g-out', pages: [badDef], rules: { '*': 'warn', 'small-target': 'error' } });
 const rGh = await run(ghCfg, [], { GITHUB_ACTIONS: 'true' });
-check(rGh.stdout.includes('::error title=wtf-ui-audit') && rGh.stdout.includes('[small-target]'), 'GITHUB_ACTIONS emits annotations for error findings only');
+check(rGh.stdout.includes('::error title=wtf-web-ui-audit') && rGh.stdout.includes('[small-target]'), 'GITHUB_ACTIONS emits annotations for error findings only');
 
 // ---- zero-config: bare URL, no config file ----
 const zcDir = path.join(tmp, 'zero');
@@ -554,7 +554,7 @@ check((await run(foCfg, ['--fail-on', 'page'])).status === 1, '--fail-on page ga
 await run(netCfg, [], { GITHUB_ACTIONS: '1' });
 const sarif = JSON.parse(fs.readFileSync(path.join(tmp, 'net-out', 'report.sarif.json'), 'utf8'));
 check(
-  sarif.version === '2.1.0' && sarif.runs[0].tool.driver.name === 'wtf-ui-audit' &&
+  sarif.version === '2.1.0' && sarif.runs[0].tool.driver.name === 'wtf-web-ui-audit' &&
     sarif.runs[0].results.some((x) => x.ruleId === 'net/console' && x.message.text.includes('missing-image.png')),
   'GITHUB_ACTIONS run writes report.sarif.json carrying the findings',
 );
@@ -728,21 +728,21 @@ const mcpMsgs = await new Promise((res) => {
   send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {} } });
   send({ jsonrpc: '2.0', method: 'notifications/initialized' });
   send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'ui_audit_validate', arguments: { config: mcpCfg } } });
-  send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'ui_audit_run', arguments: { config: mcpCfg } } });
+  send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'web_ui_audit_validate', arguments: { config: mcpCfg } } });
+  send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'web_ui_audit_run', arguments: { config: mcpCfg } } });
   send({ jsonrpc: '2.0', id: 5, method: 'oops/nope' });
   setTimeout(done, 120000);
 });
 const byId = Object.fromEntries(mcpMsgs.map((m) => [m.id, m]));
 check(
-  byId[1]?.result?.serverInfo?.name === 'wtf-ui-audit' && byId[1]?.result?.serverInfo?.version === pkgVer && byId[1]?.result?.protocolVersion === '2025-03-26',
+  byId[1]?.result?.serverInfo?.name === 'wtf-web-ui-audit' && byId[1]?.result?.serverInfo?.version === pkgVer && byId[1]?.result?.protocolVersion === '2025-03-26',
   `MCP initialize names the server (got ${JSON.stringify(byId[1]?.result?.serverInfo)})`,
 );
-check((byId[2]?.result?.tools ?? []).map((t) => t.name).join(',') === 'ui_audit_run,ui_audit_validate', 'tools/list advertises both tools');
-check(byId[3]?.result?.content?.[0]?.text?.includes('VALIDATE ok') && byId[3]?.result?.isError === false, 'ui_audit_validate returns the CLI verdict text');
+check((byId[2]?.result?.tools ?? []).map((t) => t.name).join(',') === 'web_ui_audit_run,web_ui_audit_validate', 'tools/list advertises both tools');
+check(byId[3]?.result?.content?.[0]?.text?.includes('VALIDATE ok') && byId[3]?.result?.isError === false, 'web_ui_audit_validate returns the CLI verdict text');
 check(
   byId[4]?.result?.content?.[0]?.text?.includes('TOTAL pages=1') && byId[4]?.result?.isError === false && fs.existsSync(path.join(tmp, 'mcp-out', 'report.json')),
-  'ui_audit_run audits through the CLI and reports TOTAL (report.json written)',
+  'web_ui_audit_run audits through the CLI and reports TOTAL (report.json written)',
 );
 check(byId[5]?.error?.code === -32601, `unknown method answers -32601 (got ${JSON.stringify(byId[5]?.error)})`);
 check(mcpMsgs.every((m) => !m.id || m.result || m.error), 'every request gets exactly one response; notifications none');
@@ -791,10 +791,10 @@ const mpLog = await new Promise((res) => {
   send({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {} } });
   send({ jsonrpc: '2.0', method: 'notifications/initialized' });
   // two audits on one serve port: serialized both get a server; racing, one dies on EADDRINUSE
-  send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ui_audit_run', arguments: { config: mpCfg, serve: mpServe } } });
-  send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'ui_audit_run', arguments: { config: mpCfg, serve: mpServe } } });
-  send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'ui_audit_validate', arguments: { config: mpCfg }, _meta: { progressToken: 'tok-1' } } });
-  send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'ui_audit_run', arguments: { config: slowCfg } } });
+  send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'web_ui_audit_run', arguments: { config: mpCfg, serve: mpServe } } });
+  send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'web_ui_audit_run', arguments: { config: mpCfg, serve: mpServe } } });
+  send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'web_ui_audit_validate', arguments: { config: mpCfg }, _meta: { progressToken: 'tok-1' } } });
+  send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'web_ui_audit_run', arguments: { config: slowCfg } } });
   setTimeout(() => send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 4 } }), 1500);
   setTimeout(done, 180000);
 });
@@ -817,7 +817,7 @@ check(
 );
 check(mpLog.msgs.every((m) => !m.id || m.result || m.error), 'MCP transport: every request exactly one response; notifications none');
 const toMsgs = await new Promise((res) => {
-  const c = spawn(process.execPath, [path.join(here, 'mcp-server.mjs')], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, UI_AUDIT_MCP_TIMEOUT_MS: '300' } });
+  const c = spawn(process.execPath, [path.join(here, 'mcp-server.mjs')], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, WEB_UI_AUDIT_MCP_TIMEOUT_MS: '300' } });
   let out = '';
   let closed = false;
   const done = () => {
@@ -832,13 +832,13 @@ const toMsgs = await new Promise((res) => {
   });
   const send = (o) => c.stdin.write(`${JSON.stringify(o)}\n`);
   send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {} } });
-  send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'ui_audit_run', arguments: { config: mcpCfg } } });
+  send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'web_ui_audit_run', arguments: { config: mcpCfg } } });
   setTimeout(done, 60000);
 });
 const toResp = toMsgs.find((m) => m.id === 2);
 check(
   toResp?.result?.isError === true && mpText(toResp).includes('MCP timeout after 300ms'),
-  `UI_AUDIT_MCP_TIMEOUT_MS reaps a wedged audit and says so (got ${JSON.stringify(mpText(toResp).slice(-90))})`,
+  `WEB_UI_AUDIT_MCP_TIMEOUT_MS reaps a wedged audit and says so (got ${JSON.stringify(mpText(toResp).slice(-90))})`,
 );
 
 server.close();

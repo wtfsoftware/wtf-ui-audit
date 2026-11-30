@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// wtf-ui-audit — headless UI quality gate: axe-core WCAG, layout heuristics,
+// wtf-web-ui-audit — headless UI quality gate: axe-core WCAG, layout heuristics,
 // golden-screenshot diff, HTTP-status/perf checks, severity levels and a
 // baseline ratchet. Point it at any local web UI (SPA behind nav clicks,
 // static files via file://, or a command it starts itself with --serve).
@@ -311,7 +311,7 @@ let args;
 try {
   args = parseArgs(process.argv.slice(2));
   if (args.version) {
-    console.log(`wtf-ui-audit ${VERSION}`);
+    console.log(`wtf-web-ui-audit ${VERSION}`);
     process.exit(0);
   }
   if (args.help) {
@@ -331,7 +331,7 @@ try {
       /* no package.json: scaffold on framework defaults */
     }
     fs.writeFileSync(target, `${JSON.stringify(scaffoldConfig(pkg), null, 2)}\n`);
-    console.log(`INIT wrote ${ascii(target)} - start your dev server, then run: wtf-ui-audit`);
+    console.log(`INIT wrote ${ascii(target)} - start your dev server, then run: wtf-web-ui-audit`);
     process.exit(0);
   }
 } catch (e) {
@@ -365,7 +365,7 @@ if (fs.existsSync(cfgPath)) {
 } else {
   console.error(
     `TOOL ERROR no ui-audit.config.json in ${ascii(path.dirname(cfgPath))} and no URL given; ` +
-      'try "wtf-ui-audit http://localhost:5173" or "wtf-ui-audit --init"',
+      'try "wtf-web-ui-audit http://localhost:5173" or "wtf-web-ui-audit --init"',
   );
   process.exit(2);
 }
@@ -473,7 +473,7 @@ if (args.captureLogin) {
 // Explicit config storageState is mandatory; the default file name is used only
 // when it exists, so anonymous audits stay untouched.
 if (cfg.storageState && !fs.existsSync(authPath)) {
-  console.error(`TOOL ERROR storageState file not found: ${ascii(authPath)} - create it with "wtf-ui-audit --capture-login /login"`);
+  console.error(`TOOL ERROR storageState file not found: ${ascii(authPath)} - create it with "wtf-web-ui-audit --capture-login /login"`);
   process.exit(2);
 }
 const authFile = fs.existsSync(authPath) ? authPath : null;

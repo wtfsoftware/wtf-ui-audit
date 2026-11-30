@@ -1,4 +1,4 @@
-// lib.mjs — pure wtf-ui-audit logic: CLI args, config normalization, variant keys,
+// lib.mjs — pure wtf-web-ui-audit logic: CLI args, config normalization, variant keys,
 // baseline ratchet, JUnit/HTML/GitHub reports. No browser, no playwright here:
 // this module is unit- and mutation-tested directly (tests/lib.test.mjs).
 // The single IO exception is writeAtomic below (fs injectable, so tests stay pure).
@@ -51,7 +51,7 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
     if (!t.startsWith('--')) {
-      // one bare token = the site under audit: `wtf-ui-audit http://localhost:5173`
+      // one bare token = the site under audit: `wtf-web-ui-audit http://localhost:5173`
       if (a.url !== undefined) throw new Error(`unexpected argument: ${t}`);
       a.url = t;
       continue;
@@ -86,11 +86,11 @@ export function parseFailOn(value) {
 }
 
 export const USAGE =
-  'usage: wtf-ui-audit [url] [--config ui-audit.config.json] [--pages a,b] [--update] [--update-baseline] ' +
+  'usage: wtf-web-ui-audit [url] [--config ui-audit.config.json] [--pages a,b] [--update] [--update-baseline] ' +
   '[--serve "<start cmd>"] [--base-url <url>] [--out <dir>] [--concurrency N] [--init] ' +
   '[--capture-login <url|path>] [--headless] [--fail-on <axe|heur|perf|net|golden|page>] [--validate] [--version]\n' +
-  '       wtf-ui-audit [url] --crawl <1..200>    # also audit same-origin links found on the pages\n' +
-  '       wtf-ui-audit-mcp                       # MCP server (stdio): ui_audit_run / ui_audit_validate';
+  '       wtf-web-ui-audit [url] --crawl <1..200>    # also audit same-origin links found on the pages\n' +
+  '       wtf-web-ui-audit-mcp                       # MCP server (stdio): web_ui_audit_run / web_ui_audit_validate';
 
 // --init template: port guessed from package.json scripts (explicit --port or a
 // localhost URL win, then framework defaults, then vite's 5173); everything else
@@ -460,7 +460,7 @@ export function buildJUnit(report) {
     const suiteSkip = cases.filter((c) => c.includes('<skipped')).length;
     parts.push(`  <testsuite name="${xmlSafe(p.name)}" tests="${cases.length}" failures="${suiteFail}" skipped="${suiteSkip}">\n${cases.join('\n')}\n  </testsuite>`);
   }
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<testsuites name="wtf-ui-audit" tests="${total}" failures="${failures}">\n${parts.join('\n')}\n</testsuites>\n`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<testsuites name="wtf-web-ui-audit" tests="${total}" failures="${failures}">\n${parts.join('\n')}\n</testsuites>\n`;
 }
 
 // SARIF 2.1.0 for GitHub code-scanning tabs. Warn findings map to level
@@ -486,7 +486,7 @@ export function buildSarif(report) {
   return {
     $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
     version: '2.1.0',
-    runs: [{ tool: { driver: { name: 'wtf-ui-audit', version: report.toolVersion, informationUri: 'https://github.com/wtfsoftware/wtf-ui-audit' } }, results }],
+    runs: [{ tool: { driver: { name: 'wtf-web-ui-audit', version: report.toolVersion, informationUri: 'https://github.com/wtfsoftware/wtf-web-ui-audit' } }, results }],
   };
 }
 
@@ -498,7 +498,7 @@ export function ghLines(report, cap = 50) {
   let total = 0;
   const push = (page, rule, msg) => {
     total++;
-    if (lines.length < cap) lines.push(`::error title=wtf-ui-audit ${esc(page.name)} [${esc(rule)}]::${esc(msg)}`);
+    if (lines.length < cap) lines.push(`::error title=wtf-web-ui-audit ${esc(page.name)} [${esc(rule)}]::${esc(msg)}`);
   };
   for (const p of report.pages) {
     for (const v of p.axe) if (v.level !== 'warn') push(p, v.id, v.nodes.join(' ; '));
@@ -507,7 +507,7 @@ export function ghLines(report, cap = 50) {
     if (p.diff.status === 'fail' || p.diff.status === 'size-mismatch') push(p, 'golden', `diff ${p.diff.status} ratio=${p.diff.ratio}`);
     if (p.status === 'error') push(p, 'page-error', p.error ?? '');
   }
-  if (total > cap) lines.push(`::warning title=wtf-ui-audit::annotations capped at ${cap} of ${total}`);
+  if (total > cap) lines.push(`::warning title=wtf-web-ui-audit::annotations capped at ${cap} of ${total}`);
   return lines;
 }
 
@@ -536,10 +536,10 @@ ${p.consoleErrors.map((c) => findingRow('net', 'console/request', c.message + (c
 </section>`;
     })
     .join('\n');
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>wtf-ui-audit report</title>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>wtf-web-ui-audit report</title>
 <style>body{font-family:system-ui,sans-serif;margin:24px;max-width:1080px}section{border:1px solid #ccc;border-radius:8px;padding:8px 16px;margin:12px 0}section.fail{border-color:#c33}section.pass{border-color:#3a3}h1,h2{margin:.4em 0}code{background:#f4f4f4;padding:1px 4px}ul{margin:.3em 0}</style>
 </head><body>
-<h1>wtf-ui-audit — ${new Date(report.generatedAt).toISOString()}</h1>
+<h1>wtf-web-ui-audit — ${new Date(report.generatedAt).toISOString()}</h1>
 <p>${report.pages.length} page variants · base url <code>${escapeHtml(report.baseUrl || '(file mode)')}</code>${report.baseline ? ` · baseline: ${escapeHtml(report.baseline)}` : ''}</p>
 ${pages}
 </body></html>
@@ -555,9 +555,9 @@ ${pages}
 
 export const MCP_TOOLS = [
   {
-    name: 'ui_audit_run',
+    name: 'web_ui_audit_run',
     description:
-      'Run the wtf-ui-audit UI quality gate against a URL or config and return the tool output ' +
+      'Run the wtf-web-ui-audit UI quality gate against a URL or config and return the tool output ' +
       '(findings, verdict and report paths). exit=0 clean, exit=1 findings, exit=2 tool error.',
     inputSchema: {
       type: 'object',
@@ -577,7 +577,7 @@ export const MCP_TOOLS = [
     },
   },
   {
-    name: 'ui_audit_validate',
+    name: 'web_ui_audit_validate',
     description: 'Validate a ui-audit config file and report page/variant counts without starting a browser.',
     inputSchema: {
       type: 'object',
@@ -593,11 +593,11 @@ export const MCP_TOOLS = [
 // anything else reaching here would be a phantom control, so it throws.
 export function mcpArgv(tool, args) {
   const a = args ?? {};
-  const known = tool === 'ui_audit_run' ? ['url', 'config', 'pages', 'serve', 'failOn', 'crawl', 'out', 'concurrency', 'update', 'updateBaseline'] : ['config'];
+  const known = tool === 'web_ui_audit_run' ? ['url', 'config', 'pages', 'serve', 'failOn', 'crawl', 'out', 'concurrency', 'update', 'updateBaseline'] : ['config'];
   for (const k of Object.keys(a)) if (!known.includes(k)) throw new Error(`unknown argument "${k}" for ${tool}`);
   const argv = [];
   if (a.config !== undefined) argv.push('--config', String(a.config));
-  if (tool === 'ui_audit_run') {
+  if (tool === 'web_ui_audit_run') {
     if (a.url !== undefined) argv.push(String(a.url));
     if (a.pages !== undefined) argv.push('--pages', String(a.pages));
     if (a.serve !== undefined) argv.push('--serve', String(a.serve));
@@ -624,7 +624,7 @@ export async function mcpHandle(msg, deps) {
   const ok = (result) => ({ jsonrpc: '2.0', id, result });
   if (method === 'initialize') {
     if (!params || typeof params.protocolVersion !== 'string') return err(-32602, 'initialize needs params.protocolVersion');
-    return ok({ protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'wtf-ui-audit', version: deps.version } });
+    return ok({ protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'wtf-web-ui-audit', version: deps.version } });
   }
   if (method === 'ping') return ok({});
   if (method === 'tools/list') return ok({ tools: MCP_TOOLS });

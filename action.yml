@@ -1,8 +1,8 @@
-name: wtf-ui-audit
+name: wtf-web-ui-audit
 description: >-
   Headless UI quality gate: axe WCAG 2.2 AA, layout heuristics, golden screenshot
   regression, perf budgets, broken links. Runs against a live URL or your config file.
-author: wtf-ui-audit
+author: wtf-web-ui-audit
 inputs:
   config:
     description: Path to ui-audit.config.json, relative to the workspace root. Ignored when url is set.

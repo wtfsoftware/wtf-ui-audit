@@ -136,7 +136,7 @@ describe('reports', () => {
   });
   it('junit counts only non-warn findings as failures and escapes attributes', () => {
     const xml = buildJUnit(report);
-    expect(xml).toContain('<testsuites name="wtf-ui-audit"');
+    expect(xml).toContain('<testsuites name="wtf-web-ui-audit"');
     expect(xml).toContain('axe:color-contrast');
     expect(xml).toContain('heur:bad-status');
     expect(xml).toContain('name="net"');
@@ -170,8 +170,8 @@ describe('reports', () => {
     const many = { ...report, pages: [fakePage({ heuristics: Array.from({ length: 60 }, (_, i) => ({ rule: 'r' + i, selector: 's', detail: 'd %x', level: 'error' })) })] };
     const lines = ghLines(many, 5);
     expect(lines).toHaveLength(6);
-    expect(lines[0]).toMatch(/^::error title=wtf-ui-audit v1 \[r0\]::s d %25x$/);
-    expect(lines[5]).toBe('::warning title=wtf-ui-audit::annotations capped at 5 of 60');
+    expect(lines[0]).toMatch(/^::error title=wtf-web-ui-audit v1 \[r0\]::s d %25x$/);
+    expect(lines[5]).toBe('::warning title=wtf-web-ui-audit::annotations capped at 5 of 60');
     expect(ghLines(report).some((l) => l.includes('[tiny-font]'))).toBe(false);
     expect(ghLines(report).some((l) => l.includes('capped at'))).toBe(false);
     // boundary: exactly cap findings are not truncated — nothing was dropped
@@ -396,7 +396,7 @@ describe('mutant killers: args and usage', () => {
     expect(parseArgs([])).toEqual({ update: false, 'update-baseline': false, help: false, version: false, init: false, updateBaseline: false });
   });
   it('USAGE text lists every flag', () => {
-    for (const f of ['usage: wtf-ui-audit', '[url]', '--config', '--pages', '--update-baseline', '--serve', '--base-url', '--out', '--concurrency', '--init', '--capture-login', '--headless', '--version']) {
+    for (const f of ['usage: wtf-web-ui-audit', '[url]', '--config', '--pages', '--update-baseline', '--serve', '--base-url', '--out', '--concurrency', '--init', '--capture-login', '--headless', '--version']) {
       expect(USAGE).toContain(f);
     }
   });
@@ -553,7 +553,7 @@ describe('mutant killers: report content', () => {
     expect(xml).toContain('#t 10px');
     expect(xml).toContain('<skipped message="warn-meh"/>');
     expect(xml).toContain('tests="4" failures="2"');
-    expect(xml).toContain('<testsuites name="wtf-ui-audit" tests="4" failures="2">');
+    expect(xml).toContain('<testsuites name="wtf-web-ui-audit" tests="4" failures="2">');
     expect(xml).not.toContain('Stryker was here');
   });
   it('junit: golden fail message with ratio; control chars stripped', () => {
@@ -568,7 +568,7 @@ describe('mutant killers: report content', () => {
     expect(one).toHaveLength(2);
     expect(one[0]).toContain('[net]');
     expect(one[0]).toContain('100%25%0Aline2%0D');
-    expect(one[1]).toBe('::warning title=wtf-ui-audit::annotations capped at 1 of 2');
+    expect(one[1]).toBe('::warning title=wtf-web-ui-audit::annotations capped at 1 of 2');
     const all = ghLines(rep);
     expect(all.some((l) => l.includes('[golden]') && l.includes('size-mismatch'))).toBe(true);
   });
@@ -636,14 +636,14 @@ describe('mutant killers: fourth layer (survivor-killing boundaries)', () => {
         { id: 'ax2', impact: 'minor', nodes: ['node2'], level: 'warn' },
       ],
     }));
-    expect(lines).toEqual(['::error title=wtf-ui-audit g [ax1]::node1 ; node2']);
+    expect(lines).toEqual(['::error title=wtf-web-ui-audit g [ax1]::node1 ; node2']);
   });
   it('gh: console warn excluded, error kept', () => {
     const lines = ghLines(mk({
       name: 'c',
       consoleErrors: [{ message: 'cerr', level: 'error' }, { message: 'quiet', level: 'warn' }],
     }));
-    expect(lines).toEqual(['::error title=wtf-ui-audit c [net]::cerr']);
+    expect(lines).toEqual(['::error title=wtf-web-ui-audit c [net]::cerr']);
   });
   it('gh: clean page emits zero annotations (no golden, no page-error)', () => {
     expect(ghLines(mk({ name: 'ok' }))).toEqual([]);
@@ -712,8 +712,8 @@ describe('mutant killers: fourth layer (survivor-killing boundaries)', () => {
     expect(buildJUnit(rep)).not.toContain('Stryker was here');
     expect(buildHtmlReport(rep)).not.toContain('Stryker was here');
     const lines = ghLines(rep);
-    expect(lines).toContain('::error title=wtf-ui-audit e [h]::sel ');
-    expect(lines).toContain('::error title=wtf-ui-audit e [page-error]::');
+    expect(lines).toContain('::error title=wtf-web-ui-audit e [h]::sel ');
+    expect(lines).toContain('::error title=wtf-web-ui-audit e [page-error]::');
   });
 });
 
@@ -834,7 +834,7 @@ describe('buildSarif', () => {
     expect(sarif.$schema).toContain('sarif-2.1.0');
     expect(sarif.version).toBe('2.1.0');
     expect(sarif.runs).toHaveLength(1);
-    expect(sarif.runs[0].tool.driver).toMatchObject({ name: 'wtf-ui-audit', version: '9.9.9' });
+    expect(sarif.runs[0].tool.driver).toMatchObject({ name: 'wtf-web-ui-audit', version: '9.9.9' });
     expect(sarif.runs[0].results).toEqual([]);
   });
   it('kind/rule ids and warn -> warning level mapping', () => {
@@ -900,7 +900,7 @@ describe('mutant killers: fifth layer (validator exactness, sarif/html strings)'
     ]);
     expect(sarifResults({ heuristics: [{ rule: 'tiny-font', selector: '#t', level: 'error' }] })[0].message.text).toBe('#t');
     expect(buildSarif(mk({})).runs[0].tool.driver).toEqual({
-      name: 'wtf-ui-audit', version: '9.9.9', informationUri: 'https://github.com/wtfsoftware/wtf-ui-audit',
+      name: 'wtf-web-ui-audit', version: '9.9.9', informationUri: 'https://github.com/wtfsoftware/wtf-web-ui-audit',
     });
   });
   it('html: diff link exact per status, none on clean page, sparse perf renders dashes', () => {
@@ -984,7 +984,7 @@ describe('page fullPage key', () => {
 
 describe('MCP: tool surface', () => {
   it('lists the two tools with closed object schemas', () => {
-    expect(MCP_TOOLS.map((t) => t.name)).toEqual(['ui_audit_run', 'ui_audit_validate']);
+    expect(MCP_TOOLS.map((t) => t.name)).toEqual(['web_ui_audit_run', 'web_ui_audit_validate']);
     for (const t of MCP_TOOLS) {
       expect(t.inputSchema.type).toBe('object');
       expect(t.inputSchema.additionalProperties).toBe(false);
@@ -993,18 +993,18 @@ describe('MCP: tool surface', () => {
   });
   it('maps args to CLI argv in flag order', () => {
     expect(
-      mcpArgv('ui_audit_run', { url: 'http://x', pages: 'a,b', serve: 'npm run dev', failOn: 'axe', crawl: 5, out: 'r', concurrency: 4, update: true, updateBaseline: true, config: 'c.json' }),
+      mcpArgv('web_ui_audit_run', { url: 'http://x', pages: 'a,b', serve: 'npm run dev', failOn: 'axe', crawl: 5, out: 'r', concurrency: 4, update: true, updateBaseline: true, config: 'c.json' }),
     ).toEqual(['--config', 'c.json', 'http://x', '--pages', 'a,b', '--serve', 'npm run dev', '--fail-on', 'axe', '--crawl', '5', '--out', 'r', '--concurrency', '4', '--update', '--update-baseline']);
   });
   it('validate tool takes only config; unknown tool args are a phantom-control error', () => {
-    expect(mcpArgv('ui_audit_validate', { config: 'c.json' })).toEqual(['--config', 'c.json', '--validate']);
-    expect(() => mcpArgv('ui_audit_validate', { url: 'http://x' })).toThrow('unknown argument "url" for ui_audit_validate');
-    expect(() => mcpArgv('ui_audit_run', { nope: 1 })).toThrow('unknown argument "nope" for ui_audit_run');
+    expect(mcpArgv('web_ui_audit_validate', { config: 'c.json' })).toEqual(['--config', 'c.json', '--validate']);
+    expect(() => mcpArgv('web_ui_audit_validate', { url: 'http://x' })).toThrow('unknown argument "url" for web_ui_audit_validate');
+    expect(() => mcpArgv('web_ui_audit_run', { nope: 1 })).toThrow('unknown argument "nope" for web_ui_audit_run');
     // audits always run headless: a headless flag would be a phantom control
-    expect(() => mcpArgv('ui_audit_run', { headless: true })).toThrow('unknown argument "headless" for ui_audit_run');
+    expect(() => mcpArgv('web_ui_audit_run', { headless: true })).toThrow('unknown argument "headless" for web_ui_audit_run');
   });
   it('undefined args mean zero extra flags', () => {
-    expect(mcpArgv('ui_audit_run', undefined)).toEqual([]);
+    expect(mcpArgv('web_ui_audit_run', undefined)).toEqual([]);
   });
 });
 
@@ -1022,7 +1022,7 @@ describe('MCP: mcpHandle protocol dispatch', () => {
     expect(r).toEqual({
       jsonrpc: '2.0',
       id: 1,
-      result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'wtf-ui-audit', version: '9.9.9' } },
+      result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'wtf-web-ui-audit', version: '9.9.9' } },
     });
   });
   it('initialize without protocolVersion is invalid params', async () => {
@@ -1045,23 +1045,23 @@ describe('MCP: mcpHandle protocol dispatch', () => {
   });
   it('tools/call spawns the CLI and wraps stdout with the exit code', async () => {
     const d = deps(0, 'VALIDATE ok\n');
-    const r = await mcpHandle({ id: 6, method: 'tools/call', params: { name: 'ui_audit_validate', arguments: { config: 'c.json' } } }, d);
+    const r = await mcpHandle({ id: 6, method: 'tools/call', params: { name: 'web_ui_audit_validate', arguments: { config: 'c.json' } } }, d);
     expect(d.calls).toEqual([['--config', 'c.json', '--validate']]);
     expect(r.result).toEqual({ content: [{ type: 'text', text: 'exit=0\nVALIDATE ok\n' }], isError: false });
   });
   it('findings exit=1 is isError with stderr appended; exit=2 likewise', async () => {
-    const r = await mcpHandle({ id: 7, method: 'tools/call', params: { name: 'ui_audit_run', arguments: { url: 'http://x' } } }, deps(1, 'TOTAL exit=1\n', 'warn text'));
+    const r = await mcpHandle({ id: 7, method: 'tools/call', params: { name: 'web_ui_audit_run', arguments: { url: 'http://x' } } }, deps(1, 'TOTAL exit=1\n', 'warn text'));
     expect(r.result.isError).toBe(true);
     expect(r.result.content[0].text).toBe('exit=1\nTOTAL exit=1\n\nstderr:\nwarn text');
   });
   it('unknown tool is a -32602 protocol error, not a spawned process', async () => {
     const d = deps();
-    const r = await mcpHandle({ id: 8, method: 'tools/call', params: { name: 'ui_audit_wipe' } }, d);
+    const r = await mcpHandle({ id: 8, method: 'tools/call', params: { name: 'web_ui_audit_wipe' } }, d);
     expect(r.error.code).toBe(-32602);
     expect(d.calls).toEqual([]);
   });
   it('a spawner rejection becomes an error text, not a crash', async () => {
-    const r = await mcpHandle({ id: 9, method: 'tools/call', params: { name: 'ui_audit_run', arguments: { url: 'x' } } }, { version: 'v', runCli: () => Promise.reject(new Error('ENOENT spawn')) });
+    const r = await mcpHandle({ id: 9, method: 'tools/call', params: { name: 'web_ui_audit_run', arguments: { url: 'x' } } }, { version: 'v', runCli: () => Promise.reject(new Error('ENOENT spawn')) });
     expect(r.result.isError).toBe(true);
     expect(r.result.content[0].text).toBe('TOOL ERROR ENOENT spawn');
   });
@@ -1076,7 +1076,7 @@ describe('USAGE mentions the new surface', () => {
   it('--crawl and the MCP server appear in --help', () => {
     expect(USAGE).toContain('--crawl <1..200>');
     expect(USAGE).toContain('--fail-on <axe|heur|perf|net|golden|page>');
-    expect(USAGE).toContain('wtf-ui-audit-mcp');
+    expect(USAGE).toContain('wtf-web-ui-audit-mcp');
   });
   it('parseArgs accepts --crawl with a value only', () => {
     expect(parseArgs(['--crawl', '7']).crawl).toBe('7');
@@ -1090,9 +1090,9 @@ describe('MCP contract pins', () => {
   it('MCP_TOOLS is pinned verbatim (names, descriptions, schemas)', () => {
     expect(MCP_TOOLS).toEqual([
       {
-        name: 'ui_audit_run',
+        name: 'web_ui_audit_run',
         description:
-          'Run the wtf-ui-audit UI quality gate against a URL or config and return the tool output ' +
+          'Run the wtf-web-ui-audit UI quality gate against a URL or config and return the tool output ' +
           '(findings, verdict and report paths). exit=0 clean, exit=1 findings, exit=2 tool error.',
         inputSchema: {
           type: 'object',
@@ -1112,7 +1112,7 @@ describe('MCP contract pins', () => {
         },
       },
       {
-        name: 'ui_audit_validate',
+        name: 'web_ui_audit_validate',
         description: 'Validate a ui-audit config file and report page/variant counts without starting a browser.',
         inputSchema: {
           type: 'object',

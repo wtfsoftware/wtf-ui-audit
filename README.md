@@ -1,14 +1,18 @@
-# wtf-ui-audit
+# wtf-web-ui-audit
 
 Headless UI quality gate for any web UI. One CLI, zero deps in the host project:
 a11y (axe-core WCAG 2.2 AA), layout heuristics, HTTP status and broken-link
 checks, perf budgets (LCP/TTFB/load/CLS), and golden-screenshot regression via
 playwright-core + any installed Chromium-family browser.
 
+Desktop UIs (.NET WinForms, WPF, Avalonia) are gated by the sibling
+[wtf-desktop-ui-audit](https://github.com/wtfsoftware/wtf-desktop-ui-audit); both report the same
+way, for the same kind of gate.
+
 ## Quick start
 
 ```
-git clone https://github.com/wtfsoftware/wtf-ui-audit && cd wtf-ui-audit && npm ci
+git clone https://github.com/wtfsoftware/wtf-web-ui-audit && cd wtf-web-ui-audit && npm ci
 
 node index.mjs http://localhost:5173    # zero-config: audits "/" as page "home"
 node index.mjs --init                   # or scaffold ui-audit.config.json from package.json
@@ -16,13 +20,13 @@ node index.mjs                          # then run with the config
 ```
 
 No config and no URL is a tool error that tells you both of the above. Not on
-npm yet (account pending) — clone or `npx github:wtfsoftware/wtf-ui-audit`.
+npm yet (account pending) — clone or `npx github:wtfsoftware/wtf-web-ui-audit`.
 
 ## Use from a project
 
 ```jsonc
 // package.json (tool lives next to the project)
-{ "scripts": { "ui-audit": "node ../wtf-ui-audit/index.mjs" } }
+{ "scripts": { "ui-audit": "node ../wtf-web-ui-audit/index.mjs" } }
 ```
 
 ```jsonc
@@ -125,21 +129,21 @@ that skips the fallback chain and fails loudly if the path is wrong.
 ## CLI
 
 ```
-node ../wtf-ui-audit/index.mjs http://localhost:5173   # zero-config: one page "/"
-node ../wtf-ui-audit/index.mjs --init                  # scaffold config from package.json
-node ../wtf-ui-audit/index.mjs                         # audit with config, exit 1 on findings
-node ../wtf-ui-audit/index.mjs --update                # re-pin goldens (intentional redesign)
-node ../wtf-ui-audit/index.mjs --update-baseline       # pin current findings as the baseline
-node ../wtf-ui-audit/index.mjs --pages a,b             # subset by page name
-node ../wtf-ui-audit/index.mjs --serve "npx vite preview --port 4173"
-node ../wtf-ui-audit/index.mjs --base-url http://h     # overrides config baseUrl
-node ../wtf-ui-audit/index.mjs --out dir --concurrency 4
-node ../wtf-ui-audit/index.mjs --fail-on axe,net     # only listed kinds can fail the run
-node ../wtf-ui-audit/index.mjs --crawl 20            # also audit same-origin links found on the pages
-node ../wtf-ui-audit/index.mjs --validate            # validate config (incl. referenced files), no browser
-node ../wtf-ui-audit/index.mjs --version               # print tool version
-node ../wtf-ui-audit/index.mjs --capture-login /login   # log in once, save storage state
-node ../wtf-ui-audit/index.mjs --capture-login http://localhost:3000/login --serve "npm run dev"
+node ../wtf-web-ui-audit/index.mjs http://localhost:5173   # zero-config: one page "/"
+node ../wtf-web-ui-audit/index.mjs --init                  # scaffold config from package.json
+node ../wtf-web-ui-audit/index.mjs                         # audit with config, exit 1 on findings
+node ../wtf-web-ui-audit/index.mjs --update                # re-pin goldens (intentional redesign)
+node ../wtf-web-ui-audit/index.mjs --update-baseline       # pin current findings as the baseline
+node ../wtf-web-ui-audit/index.mjs --pages a,b             # subset by page name
+node ../wtf-web-ui-audit/index.mjs --serve "npx vite preview --port 4173"
+node ../wtf-web-ui-audit/index.mjs --base-url http://h     # overrides config baseUrl
+node ../wtf-web-ui-audit/index.mjs --out dir --concurrency 4
+node ../wtf-web-ui-audit/index.mjs --fail-on axe,net     # only listed kinds can fail the run
+node ../wtf-web-ui-audit/index.mjs --crawl 20            # also audit same-origin links found on the pages
+node ../wtf-web-ui-audit/index.mjs --validate            # validate config (incl. referenced files), no browser
+node ../wtf-web-ui-audit/index.mjs --version               # print tool version
+node ../wtf-web-ui-audit/index.mjs --capture-login /login   # log in once, save storage state
+node ../wtf-web-ui-audit/index.mjs --capture-login http://localhost:3000/login --serve "npm run dev"
 ```
 
 A single bare argument is the URL under audit (same as `--base-url`; giving both
@@ -168,19 +172,19 @@ Unknown flags are a tool error (exit 2), never silently swallowed.
 
 ## Agent integration (MCP server)
 
-`wtf-ui-audit-mcp` (or `node ../wtf-ui-audit/mcp-server.mjs`) serves the Model Context
-Protocol over stdio (newline-delimited JSON-RPC). It exposes `ui_audit_run` and
-`ui_audit_validate`, and each tool just spawns this tool's own CLI — the agent reads
+`wtf-web-ui-audit-mcp` (or `node ../wtf-web-ui-audit/mcp-server.mjs`) serves the Model Context
+Protocol over stdio (newline-delimited JSON-RPC). It exposes `web_ui_audit_run` and
+`web_ui_audit_validate`, and each tool just spawns this tool's own CLI — the agent reads
 exactly what a human reads on the terminal, and one contract stays the source of
 truth. The server inherits its working directory, so configs with relative paths and
 goldens resolve like a local run. Register it in any MCP client:
 
 ```jsonc
-{ "mcpServers": { "wtf-ui-audit": { "command": "node", "args": ["../wtf-ui-audit/mcp-server.mjs"] } } }
+{ "mcpServers": { "wtf-web-ui-audit": { "command": "node", "args": ["../wtf-web-ui-audit/mcp-server.mjs"] } } }
 ```
 
 A tool call spawns the CLI as a child and kills its whole process tree after
-`UI_AUDIT_MCP_TIMEOUT_MS` (default 600000) — a wedged audit cannot hold the server.
+`WEB_UI_AUDIT_MCP_TIMEOUT_MS` (default 600000) — a wedged audit cannot hold the server.
 Audits **serialize**: two concurrent runs would fight over one `--serve` port and
 interleave writes into the same `outDir`, so tool calls queue while lightweight
 requests (`initialize`, `tools/list`, `ping`) keep answering immediately. A call sent
@@ -203,7 +207,7 @@ Unknown flags are a tool error (exit 2), never silently swallowed.
 
 ## Versioning and updates
 
-Connected projects run a **shared checkout** (`node ../wtf-ui-audit/index.mjs`), so an
+Connected projects run a **shared checkout** (`node ../wtf-web-ui-audit/index.mjs`), so an
 update lands in every project the moment the checkout changes — there is nothing to
 re-wire, and no automatic network check (the tool stays offline by design). To make
 "which build produced this report" answerable:
@@ -291,7 +295,7 @@ Console output is ASCII-only (cp1251 safe).
 One composite action wraps the CLI for CI:
 
 ```yaml
-- uses: wtfsoftware/wtf-ui-audit@main # floats on main; pin a release tag (vX.Y.Z) in real pipelines
+- uses: wtfsoftware/wtf-web-ui-audit@main # floats on main; pin a release tag (vX.Y.Z) in real pipelines
   with:
     serve: npm run preview            # boots the app; the gate waits for the URL to answer
     config: ui-audit.config.json      # or: url: http://localhost:4173 for zero-config

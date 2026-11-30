@@ -1,3 +1,15 @@
+# Project conventions (auditor internals)
+
+- Injection reaches only the main frame (`page.addScriptTag`): run axe and every per-frame check in
+  each frame, skipping gone/detached/restricted ones, and tag findings `[iframe <url>]` — a bare CSS
+  target is ambiguous inside a frame; a main-frame-only audit reads as a false-green pass.
+- Light-DOM queries (`document.images`, `querySelectorAll`) miss open shadow roots — walk shadow
+  roots explicitly (verified: shadow-injected images skipped the pre-golden decode wait).
+- One signal, one owner: the response listener owns bad statuses, so Chromium's URL-less generic
+  'Failed to load resource' console line must not double-count it; deliberate AbortController
+  cancellations (net::ERR_ABORTED) are lifecycle teardown, not defects; skip only the top-level
+  document response — an iframe document 404 surfaces nowhere else.
+
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 
