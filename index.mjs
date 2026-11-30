@@ -18,7 +18,7 @@ import { createInterface } from 'node:readline';
 import {
   parseArgs, USAGE, normalizeConfig, variantKey, goldenName, baselineKey,
   applyBaseline, buildBaseline, stabilizeNetKey, resolveSeverity, buildJUnit, buildHtmlReport, buildSarif, ghLines,
-  extractLinks, scaffoldConfig, parseFailOn, parseCrawl, crawlFrontier, crawlName,
+  extractLinks, scaffoldConfig, parseFailOn, parseCrawl, crawlFrontier, crawlName, writeAtomic,
 } from './lib.mjs';
 
 const require = createRequire(import.meta.url);
@@ -759,7 +759,7 @@ async function runVariant(v) {
       const hadGolden = fs.existsSync(goldenPath);
       if (!hadGolden || args.update) {
         paintRects(cur, rects);
-        fs.writeFileSync(goldenPath, PNG.sync.write(cur));
+        writeAtomic(goldenPath, PNG.sync.write(cur));
         entry.diff = { status: hadGolden ? 'updated' : 'created', ratio: 0 };
       } else {
         const gold = PNG.sync.read(fs.readFileSync(goldenPath));
@@ -938,16 +938,16 @@ if (args.updateBaseline) {
     keys.push(...p.heuristics.filter(isError).map((x) => baselineKey(p.name, 'heur', x.rule)));
     keys.push(...p.consoleErrors.filter(isError).map((x) => baselineKey(p.name, 'net', stabilizeNetKey(x.message))));
   }
-  fs.writeFileSync(baselinePath, JSON.stringify(buildBaseline(keys), null, 2));
+  writeAtomic(baselinePath, JSON.stringify(buildBaseline(keys), null, 2));
   console.log(`BASELINE updated ${Object.keys(buildBaseline(keys).entries).length} entries -> ${ascii(path.relative(process.cwd(), baselinePath) || baselinePath)}`);
 }
 
-fs.writeFileSync(path.join(outDir, 'report.json'), JSON.stringify(report, null, 2));
-fs.writeFileSync(path.join(outDir, 'report.html'), buildHtmlReport(report));
-fs.writeFileSync(path.join(outDir, 'report.junit.xml'), buildJUnit(report));
+writeAtomic(path.join(outDir, 'report.json'), JSON.stringify(report, null, 2));
+writeAtomic(path.join(outDir, 'report.html'), buildHtmlReport(report));
+writeAtomic(path.join(outDir, 'report.junit.xml'), buildJUnit(report));
 if (process.env.GITHUB_ACTIONS) {
   // SARIF only where it is consumed: the code-scanning tab (local runs keep report.json)
-  fs.writeFileSync(path.join(outDir, 'report.sarif.json'), JSON.stringify(buildSarif(report), null, 2));
+  writeAtomic(path.join(outDir, 'report.sarif.json'), JSON.stringify(buildSarif(report), null, 2));
   const ann = ghLines(report);
   if (ann.length) console.log(ann.join('\n'));
 }

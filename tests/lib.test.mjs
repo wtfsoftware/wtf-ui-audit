@@ -1,10 +1,12 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import {
   parseArgs, normalizeConfig, resolveSeverity, variantKey, goldenName, osTag,
   baselineKey, applyBaseline, buildBaseline, stabilizeNetKey, escapeHtml, buildJUnit, buildHtmlReport, ghLines,
   USAGE, compileFilters, extractLinks, scaffoldConfig, parseFailOn, FAIL_KINDS, buildSarif,
-  ACTION_CMDS, parseCrawl, crawlFrontier, crawlName, MCP_TOOLS, mcpArgv, mcpHandle,
+  ACTION_CMDS, parseCrawl, crawlFrontier, crawlName, MCP_TOOLS, mcpArgv, mcpHandle, writeAtomic,
 } from '../lib.mjs';
 
 describe('parseArgs', () => {
@@ -146,6 +148,8 @@ describe('reports', () => {
   it('junit renders warn findings as skipped cases (parity with SARIF warnings)', () => {
     const xml = buildJUnit(report);
     expect(xml).toContain('<testcase classname="v1" name="heur:tiny-font"><skipped message="p.b 8px"/></testcase>');
+    // Maven-style consumers read the suite-level skipped attribute, not only the children
+    expect(xml).toMatch(/<testsuite name="v1"[^>]*skipped="1"/);
     // every warn kind keeps its own testcase name: an unnamed skipped case is untraceable
     const warned = buildJUnit({
       ...report,
@@ -162,12 +166,39 @@ describe('reports', () => {
     expect(xml).toContain('page-error');
     expect(xml).toContain('goto died');
   });
-  it('gh lines: escaped, capped, warn excluded', () => {
+  it('gh lines: escaped, capped with a visible truncation marker, warn excluded', () => {
     const many = { ...report, pages: [fakePage({ heuristics: Array.from({ length: 60 }, (_, i) => ({ rule: 'r' + i, selector: 's', detail: 'd %x', level: 'error' })) })] };
     const lines = ghLines(many, 5);
-    expect(lines).toHaveLength(5);
+    expect(lines).toHaveLength(6);
     expect(lines[0]).toMatch(/^::error title=wtf-ui-audit v1 \[r0\]::s d %25x$/);
+    expect(lines[5]).toBe('::warning title=wtf-ui-audit::annotations capped at 5 of 60');
     expect(ghLines(report).some((l) => l.includes('[tiny-font]'))).toBe(false);
+    expect(ghLines(report).some((l) => l.includes('capped at'))).toBe(false);
+  });
+  it('writeAtomic publishes content and leaves no tmp sibling', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ua-wa-'));
+    const f = join(dir, 'report.json');
+    writeAtomic(f, '{"a":1}');
+    expect(readFileSync(f, 'utf8')).toBe('{"a":1}');
+    writeAtomic(f, '{"a":2}');
+    expect(readFileSync(f, 'utf8')).toBe('{"a":2}');
+    expect(readdirSync(dir)).toEqual(['report.json']);
+  });
+  it('writeAtomic keeps the last good file and removes the tmp sibling when publishing fails', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ua-wa-'));
+    const f = join(dir, 'baseline.json');
+    writeAtomic(f, 'v1');
+    const files = new Map();
+    const fake = {
+      writeFileSync: (p, d) => files.set(p, d),
+      renameSync: () => {
+        throw new Error('rename died');
+      },
+      unlinkSync: (p) => files.delete(p),
+    };
+    expect(() => writeAtomic(f, 'v2', fake)).toThrow('rename died');
+    expect(files.size).toBe(0);
+    expect(readFileSync(f, 'utf8')).toBe('v1');
   });
   it('html report is self-contained, escaped and shows state', () => {
     const html = buildHtmlReport(report);
@@ -525,9 +556,10 @@ describe('mutant killers: report content', () => {
   it('gh: escaping per GitHub spec and annotation cap', () => {
     const rep = mk({ name: 'p', consoleErrors: [{ message: '100%\nline2\r', level: 'error' }], diff: { status: 'size-mismatch', ratio: 1 } });
     const one = ghLines(rep, 1);
-    expect(one).toHaveLength(1);
+    expect(one).toHaveLength(2);
     expect(one[0]).toContain('[net]');
     expect(one[0]).toContain('100%25%0Aline2%0D');
+    expect(one[1]).toBe('::warning title=wtf-ui-audit::annotations capped at 1 of 2');
     const all = ghLines(rep);
     expect(all.some((l) => l.includes('[golden]') && l.includes('size-mismatch'))).toBe(true);
   });

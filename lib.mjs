@@ -1,6 +1,26 @@
 // lib.mjs — pure wtf-ui-audit logic: CLI args, config normalization, variant keys,
 // baseline ratchet, JUnit/HTML/GitHub reports. No browser, no playwright here:
 // this module is unit- and mutation-tested directly (tests/lib.test.mjs).
+// The single IO exception is writeAtomic below (fs injectable, so tests stay pure).
+import defaultFs from 'node:fs';
+
+// Published files are atomic: write a tmp sibling, then rename (same volume, so a
+// concurrent reader sees old or new content, never a half-written baseline/report).
+// On failure the tmp sibling is removed and the last good file stays in place.
+export function writeAtomic(file, data, f = defaultFs) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    f.writeFileSync(tmp, data);
+    f.renameSync(tmp, file);
+  } catch (e) {
+    try {
+      f.unlinkSync(tmp);
+    } catch {
+      /* tmp never created or already gone */
+    }
+    throw e;
+  }
+}
 
 const FLAG_SPEC = {
   config: 'value',
@@ -435,7 +455,8 @@ export function buildJUnit(report) {
     if (p.status === 'error') add('page-error', p.error);
     const suiteFail = cases.filter((c) => c.includes('<failure')).length;
     failures += suiteFail;
-    parts.push(`  <testsuite name="${xmlSafe(p.name)}" tests="${cases.length}" failures="${suiteFail}">\n${cases.join('\n')}\n  </testsuite>`);
+    const suiteSkip = cases.filter((c) => c.includes('<skipped')).length;
+    parts.push(`  <testsuite name="${xmlSafe(p.name)}" tests="${cases.length}" failures="${suiteFail}" skipped="${suiteSkip}">\n${cases.join('\n')}\n  </testsuite>`);
   }
   return `<?xml version="1.0" encoding="UTF-8"?>\n<testsuites name="wtf-ui-audit" tests="${total}" failures="${failures}">\n${parts.join('\n')}\n</testsuites>\n`;
 }
@@ -468,19 +489,23 @@ export function buildSarif(report) {
 }
 
 // GitHub Actions workflow commands (only emitted when GITHUB_ACTIONS is set).
+// Capped annotations say so: a silently truncated CI log hides findings.
 export function ghLines(report, cap = 50) {
   const esc = (s) => String(s).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
   const lines = [];
+  let total = 0;
+  const push = (page, rule, msg) => {
+    total++;
+    if (lines.length < cap) lines.push(`::error title=wtf-ui-audit ${esc(page.name)} [${esc(rule)}]::${esc(msg)}`);
+  };
   for (const p of report.pages) {
-    const push = (rule, msg) => {
-      if (lines.length < cap) lines.push(`::error title=wtf-ui-audit ${esc(p.name)} [${esc(rule)}]::${esc(msg)}`);
-    };
-    for (const v of p.axe) if (v.level !== 'warn') push(v.id, v.nodes.join(' ; '));
-    for (const h of p.heuristics) if (h.level !== 'warn') push(h.rule, `${h.selector} ${h.detail ?? ''}`);
-    for (const c of p.consoleErrors) if (c.level !== 'warn') push('net', c.message);
-    if (p.diff.status === 'fail' || p.diff.status === 'size-mismatch') push('golden', `diff ${p.diff.status} ratio=${p.diff.ratio}`);
-    if (p.status === 'error') push('page-error', p.error ?? '');
+    for (const v of p.axe) if (v.level !== 'warn') push(p, v.id, v.nodes.join(' ; '));
+    for (const h of p.heuristics) if (h.level !== 'warn') push(p, h.rule, `${h.selector} ${h.detail ?? ''}`);
+    for (const c of p.consoleErrors) if (c.level !== 'warn') push(p, 'net', c.message);
+    if (p.diff.status === 'fail' || p.diff.status === 'size-mismatch') push(p, 'golden', `diff ${p.diff.status} ratio=${p.diff.ratio}`);
+    if (p.status === 'error') push(p, 'page-error', p.error ?? '');
   }
+  if (total > cap) lines.push(`::warning title=wtf-ui-audit::annotations capped at ${cap} of ${total}`);
   return lines;
 }
 
