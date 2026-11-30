@@ -22,7 +22,7 @@ npm yet (account pending) — clone or `npx github:wtfsoftware/wtf-ui-audit`.
 
 ```jsonc
 // package.json (tool lives next to the project)
-{ "scripts": { "ui-audit": "node ../ui-audit/index.mjs" } }
+{ "scripts": { "ui-audit": "node ../wtf-ui-audit/index.mjs" } }
 ```
 
 ```jsonc
@@ -66,6 +66,10 @@ npm yet (account pending) — clone or `npx github:wtfsoftware/wtf-ui-audit`.
 
 - A run target is **page x viewport x colorScheme x reducedMotion**. Per-page
   `viewports`/`colorScheme`/`reducedMotion` override the global ones.
+- `fullPage: true` (page key) scrolls the page once so lazy/IntersectionObserver
+  content materializes before the audit, then captures the screenshot full-page. The
+  golden key gains a `+fp` suffix, so the full-page golden never collides with the
+  viewport golden of the same page; turning it on is a deliberate re-pin (`--update`).
 - The config surface is **closed**: an unknown top-level or page key, a wrong-typed
   knob or a malformed `baseUrl` is a config error (exit 2), never a silently ignored
   line. Page `name`s match `[A-Za-z0-9._-]+` because they become file names.
@@ -119,20 +123,21 @@ that skips the fallback chain and fails loudly if the path is wrong.
 ## CLI
 
 ```
-node ../ui-audit/index.mjs http://localhost:5173   # zero-config: one page "/"
-node ../ui-audit/index.mjs --init                  # scaffold config from package.json
-node ../ui-audit/index.mjs                         # audit with config, exit 1 on findings
-node ../ui-audit/index.mjs --update                # re-pin goldens (intentional redesign)
-node ../ui-audit/index.mjs --update-baseline       # pin current findings as the baseline
-node ../ui-audit/index.mjs --pages a,b             # subset by page name
-node ../ui-audit/index.mjs --serve "npx vite preview --port 4173"
-node ../ui-audit/index.mjs --base-url http://h     # overrides config baseUrl
-node ../ui-audit/index.mjs --out dir --concurrency 4
-node ../ui-audit/index.mjs --fail-on axe,net     # only listed kinds can fail the run
-node ../ui-audit/index.mjs --validate            # validate config, count variants, no browser
-node ../ui-audit/index.mjs --version               # print tool version
-node ../ui-audit/index.mjs --capture-login /login   # log in once, save storage state
-node ../ui-audit/index.mjs --capture-login http://localhost:3000/login --serve "npm run dev"
+node ../wtf-ui-audit/index.mjs http://localhost:5173   # zero-config: one page "/"
+node ../wtf-ui-audit/index.mjs --init                  # scaffold config from package.json
+node ../wtf-ui-audit/index.mjs                         # audit with config, exit 1 on findings
+node ../wtf-ui-audit/index.mjs --update                # re-pin goldens (intentional redesign)
+node ../wtf-ui-audit/index.mjs --update-baseline       # pin current findings as the baseline
+node ../wtf-ui-audit/index.mjs --pages a,b             # subset by page name
+node ../wtf-ui-audit/index.mjs --serve "npx vite preview --port 4173"
+node ../wtf-ui-audit/index.mjs --base-url http://h     # overrides config baseUrl
+node ../wtf-ui-audit/index.mjs --out dir --concurrency 4
+node ../wtf-ui-audit/index.mjs --fail-on axe,net     # only listed kinds can fail the run
+node ../wtf-ui-audit/index.mjs --crawl 20            # also audit same-origin links found on the pages
+node ../wtf-ui-audit/index.mjs --validate            # validate config, count variants, no browser
+node ../wtf-ui-audit/index.mjs --version               # print tool version
+node ../wtf-ui-audit/index.mjs --capture-login /login   # log in once, save storage state
+node ../wtf-ui-audit/index.mjs --capture-login http://localhost:3000/login --serve "npm run dev"
 ```
 
 A single bare argument is the URL under audit (same as `--base-url`; giving both
@@ -144,6 +149,30 @@ while a team burns down console noise. `report.json`'s `newFindings` reports the
 number, so the report always matches the verdict. `--validate` resolves the config and
 prints the page/variant counts without starting a browser — a cheap CI check that the
 config itself is a contract, not a runtime surprise.
+
+`--crawl <1..200>` breadth-first audits same-origin links found on the audited pages:
+round N+1 audits the links round N revealed, until the budget or a fixed point. Links
+are collected **after hydration**, so a client-rendered nav is discovered, and hash
+routes (`/#/settings`) are first-class targets — that is the SPA case file-based page
+lists cannot cover. Discovered pages get the global config (viewports, rules, goldens,
+baseline) but no per-page `actions`/`ignore`; their names are slugs of the route.
+Off-origin links, non-http schemes and already-queued URLs are never followed, so the
+run stays local; an http(s) base url is required (file:// has no origin).
+
+Unknown flags are a tool error (exit 2), never silently swallowed.
+
+## Agent integration (MCP server)
+
+`wtf-ui-audit-mcp` (or `node ../wtf-ui-audit/mcp-server.mjs`) serves the Model Context
+Protocol over stdio (newline-delimited JSON-RPC). It exposes `ui_audit_run` and
+`ui_audit_validate`, and each tool just spawns this tool's own CLI — the agent reads
+exactly what a human reads on the terminal, and one contract stays the source of
+truth. The server inherits its working directory, so configs with relative paths and
+goldens resolve like a local run. Register it in any MCP client:
+
+```jsonc
+{ "mcpServers": { "wtf-ui-audit": { "command": "node", "args": ["../wtf-ui-audit/mcp-server.mjs"] } } }
+```
 
 `--capture-login <url|path>` opens the page in a **visible** browser so you can log
 in by hand, then saves the resulting cookies/localStorage to the config's
@@ -159,7 +188,7 @@ Unknown flags are a tool error (exit 2), never silently swallowed.
 
 ## Versioning and updates
 
-Connected projects run a **shared checkout** (`node ../ui-audit/index.mjs`), so an
+Connected projects run a **shared checkout** (`node ../wtf-ui-audit/index.mjs`), so an
 update lands in every project the moment the checkout changes — there is nothing to
 re-wire, and no automatic network check (the tool stays offline by design). To make
 "which build produced this report" answerable:

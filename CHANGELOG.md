@@ -5,6 +5,29 @@ Tool version is stamped into every `report.json` as `toolVersion` and printed by
 directory updates all of them at once; check what a given report was produced
 with via its `toolVersion`.
 
+## 0.6.0 - 2026-11-30
+
+The three deferred capabilities - an agent surface, crawling, and full-page capture:
+
+- **MCP server** (`wtf-ui-audit-mcp`, or `node mcp-server.mjs`): stdio
+  newline-delimited JSON-RPC exposing `ui_audit_run` and `ui_audit_validate`.
+  Each tool spawns this tool's own CLI, so an agent reads exactly what a human
+  reads on the terminal; unknown tool arguments are refused, never dropped.
+- **`--crawl <1..200>`**: breadth-first audits same-origin links discovered on the
+  audited pages after hydration, hash routes (`/#/settings`) included - the SPA
+  case file-based page lists cannot cover. Off-origin links and non-http schemes
+  are never followed; an http(s) baseUrl is required (exit 2 otherwise).
+- **`fullPage: true` page key**: scrolls the page first (lazy/IntersectionObserver
+  content materializes into axe, heuristics and the report), then captures with
+  `fullPage`. The golden key gains a `+fp` suffix so a full-page screenshot never
+  collides with the viewport golden of the same page; enabling it is a deliberate
+  re-pin (`--update`).
+
+- **Checkout folder renamed to `wtf-ui-audit`** (was `ui-audit`) — update sibling
+  path references (`../wtf-ui-audit/index.mjs`). File contracts are unchanged:
+  `ui-audit.config.json`, `ui-audit-report/`, `ui-audit.baseline.json`,
+  `.ui-audit-auth.json`.
+
 ## 0.5.0 - 2026-11-30
 
 Signal honesty, a closed config surface, and CI ergonomics:

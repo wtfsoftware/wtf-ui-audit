@@ -5,7 +5,9 @@ export default {
   $schema: 'https://raw.githubusercontent.com/stryker-mutator/stryker-js/master/packages/api/schema/stryker-core.json',
   mutate: ['lib.mjs'],
   testRunner: 'vitest',
-  coverageAnalysis: 'perTest',
+  // 'perTest' mis-maps coverage for this ESM+vitest setup (verified: full-suite
+  // sandbox runs killed mutants it reported Survived); the suite is sub-second.
+  coverageAnalysis: 'off',
   thresholds: { high: 90, low: 70, break: 70 },
   reporters: ['progress', 'html', 'json'],
   tempDirName: '.stryker-tmp',

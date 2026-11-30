@@ -18,6 +18,7 @@ const FLAG_SPEC = {
   headless: 'flag',
   'fail-on': 'value',
   validate: 'flag',
+  crawl: 'value',
 };
 
 const camel = (s) => s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -65,7 +66,9 @@ export function parseFailOn(value) {
 export const USAGE =
   'usage: wtf-ui-audit [url] [--config ui-audit.config.json] [--pages a,b] [--update] [--update-baseline] ' +
   '[--serve "<start cmd>"] [--base-url <url>] [--out <dir>] [--concurrency N] [--init] ' +
-  '[--capture-login <url|path>] [--headless] [--fail-on <axe|heur|net|golden|page>] [--validate] [--version]';
+  '[--capture-login <url|path>] [--headless] [--fail-on <axe|heur|net|golden|page>] [--validate] [--version]\n' +
+  '       wtf-ui-audit [url] --crawl <1..200>    # also audit same-origin links found on the pages\n' +
+  '       wtf-ui-audit-mcp                       # MCP server (stdio): ui_audit_run / ui_audit_validate';
 
 // --init template: port guessed from package.json scripts (explicit --port or a
 // localhost URL win, then framework defaults, then vite's 5173); everything else
@@ -148,6 +151,65 @@ export function extractLinks(baseHref, hrefs, max) {
   return out;
 }
 
+// --crawl <max>: how many discovered same-origin pages may join the run.
+export function parseCrawl(value) {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1 || n > 200) throw new Error(`--crawl must be an integer 1..200, got "${value}"`);
+  return n;
+}
+
+// Crawl frontier: same-origin http(s) hrefs (hash routes kept — for an SPA the
+// hash IS the route), minus pages already queued, deduped, capped at max.
+// Unlike extractLinks the hash is NOT stripped: `/#/settings` is a target here.
+export function crawlFrontier(baseUrl, queued, hrefs, max) {
+  const out = [];
+  const seen = new Set(queued);
+  const base = new URL(baseUrl);
+  for (const h of hrefs) {
+    let u;
+    try {
+      u = new URL(h, baseUrl);
+    } catch {
+      continue;
+    }
+    // no scheme guard: any non-http(s) URL has an opaque 'null' origin and can
+    // never equal an http(s) base origin — the origin check is the scheme gate.
+    u.hash = u.hash.split('?')[0]; // a query inside the hash would only fork routes by tracking params
+    if (u.origin !== base.origin || seen.has(u.href)) continue;
+    seen.add(u.href);
+    out.push(u.href);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+// Page name for a discovered URL: route (path+hash) sanitized to the golden-safe
+// [A-Za-z0-9._-]+ charset, lowercased (Windows file names are case-insensitive),
+// uniquified against `taken` with a numeric suffix.
+export function crawlName(href, taken) {
+  const u = new URL(href);
+  // slice(1) drops the leading '/' the sanitizer would only turn into a dash.
+  // Stryker disable next-line MethodExpression: dropping slice(1) is unobservable — '/' sanitizes to '-' and the leading strip below removes it
+  const path = u.pathname.slice(1);
+  const route = `${path}${u.hash}`
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^[-.]+/, '') // trailing runs are trimmed after the slice below — before it they would be redundant
+    .slice(0, 60)
+    .replace(/[-.]+$/g, '');
+  const base = route || 'root';
+  if (!taken.has(base)) {
+    taken.add(base);
+    return base;
+  }
+  for (let i = 2; ; i++) {
+    const cand = `${base}-${i}`;
+    if (taken.has(cand)) continue;
+    taken.add(cand);
+    return cand;
+  }
+}
+
 // Declared config surface: anything else is a typo (or a stale key) and would
 // silently do nothing — the phantom-control class this tool rejects for actions.
 const TOP_LEVEL_KEYS = new Set([
@@ -158,7 +220,7 @@ const TOP_LEVEL_KEYS = new Set([
   'axeTags', 'minTapSize', 'minFontSize', 'checkOverlap', 'checkFocus',
   'deviceScaleFactor', 'locale', 'channel', 'executablePath', 'launchArgs',
 ]);
-const PAGE_KEYS = new Set(['name', 'path', 'actions', 'ignore', 'viewports', 'colorScheme', 'reducedMotion']);
+const PAGE_KEYS = new Set(['name', 'path', 'actions', 'ignore', 'viewports', 'colorScheme', 'reducedMotion', 'fullPage']);
 
 // Applies defaults + backward compat (viewport->viewports, colorScheme list,
 // ignoreRules->rules severity map) and validates everything. Throws Error('config: ...').
@@ -185,6 +247,7 @@ export function normalizeConfig(raw) {
     if (p.ignore !== undefined && (!Array.isArray(p.ignore) || p.ignore.some((s) => typeof s !== 'string')))
       fail(`page ${p.name}: ignore must be an array of CSS selectors`);
     if (p.viewports !== undefined) validateViewports(p.viewports, `page ${p.name}.viewports`);
+    if (p.fullPage !== undefined && typeof p.fullPage !== 'boolean') fail(`page ${p.name}: fullPage must be a boolean`);
   }
 
   if (cfg.viewports === undefined) cfg.viewports = cfg.viewport !== undefined ? [cfg.viewport] : [{ width: 1280, height: 800 }];
@@ -265,9 +328,10 @@ export function resolveSeverity(rules, id) {
   return (rules && (rules[id] ?? rules['*'])) || 'error';
 }
 
-// A run target is page x viewport x colorScheme x reducedMotion.
-export function variantKey(name, vp, scheme, rm) {
-  return `${name}@${vp.width}x${vp.height}-${scheme}${rm ? '+rm' : ''}`;
+// A run target is page x viewport x colorScheme x reducedMotion (x fullPage:
+// a full-page capture has different pixel dimensions, so it gets its own golden).
+export function variantKey(name, vp, scheme, rm, fp) {
+  return `${name}@${vp.width}x${vp.height}-${scheme}${rm ? '+rm' : ''}${fp ? '+fp' : ''}`;
 }
 
 export function osTag(platform) {
@@ -423,4 +487,98 @@ ${p.consoleErrors.map((c) => findingRow('net', 'console/request', c.message + (c
 ${pages}
 </body></html>
 `;
+}
+
+// ---- MCP server surface ----
+// The server is a thin wrapper over the CLI contract: tools spawn this tool's own
+// index.mjs, so one source of truth defines the behavior and the agent-visible
+// text is exactly what a human on the terminal reads. Protocol logic below is
+// pure (dependency-injected spawner) and unit/mutation-tested; mcp-server.mjs is
+// the stdio newline-delimited JSON-RPC transport only.
+
+export const MCP_TOOLS = [
+  {
+    name: 'ui_audit_run',
+    description:
+      'Run the wtf-ui-audit UI quality gate against a URL or config and return the tool output ' +
+      '(findings, verdict and report paths). exit=0 clean, exit=1 findings, exit=2 tool error.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Site under audit, e.g. http://localhost:5173 (same as the bare CLI argument)' },
+        config: { type: 'string', description: 'Path to ui-audit.config.json (default: ./ui-audit.config.json)' },
+        pages: { type: 'string', description: 'Comma-separated page names to audit (subset)' },
+        serve: { type: 'string', description: 'Command that starts the dev/preview server to audit' },
+        failOn: { type: 'string', description: 'Comma-separated kinds that can fail the run: axe|heur|net|golden|page' },
+        crawl: { type: 'integer', description: 'Also audit same-origin links found on the pages (1..200)', minimum: 1, maximum: 200 },
+        update: { type: 'boolean', description: 'Re-pin golden screenshots (intentional redesign only)' },
+        updateBaseline: { type: 'boolean', description: 'Pin current findings as the baseline ratchet' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ui_audit_validate',
+    description: 'Validate a ui-audit config file and report page/variant counts without starting a browser.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        config: { type: 'string', description: 'Path to ui-audit.config.json (default: ./ui-audit.config.json)' },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
+// Args -> CLI argv. Every property is declared in the tool schemas above;
+// anything else reaching here would be a phantom control, so it throws.
+export function mcpArgv(tool, args) {
+  const a = args ?? {};
+  const known = tool === 'ui_audit_run' ? ['url', 'config', 'pages', 'serve', 'failOn', 'crawl', 'update', 'updateBaseline'] : ['config'];
+  for (const k of Object.keys(a)) if (!known.includes(k)) throw new Error(`unknown argument "${k}" for ${tool}`);
+  const argv = [];
+  if (a.config !== undefined) argv.push('--config', String(a.config));
+  if (tool === 'ui_audit_run') {
+    if (a.url !== undefined) argv.push(String(a.url));
+    if (a.pages !== undefined) argv.push('--pages', String(a.pages));
+    if (a.serve !== undefined) argv.push('--serve', String(a.serve));
+    if (a.failOn !== undefined) argv.push('--fail-on', String(a.failOn));
+    if (a.crawl !== undefined) argv.push('--crawl', String(a.crawl));
+    if (a.update) argv.push('--update');
+    if (a.updateBaseline) argv.push('--update-baseline');
+  } else {
+    argv.push('--validate');
+  }
+  return argv;
+}
+
+// One JSON-RPC message -> response object (null for notifications).
+// deps: { version, runCli(argv) -> Promise<{ stdout, stderr, code }> }
+export async function mcpHandle(msg, deps) {
+  const { id, method, params } = msg ?? {};
+  if (typeof method !== 'string') return { jsonrpc: '2.0', id: id ?? null, error: { code: -32600, message: 'invalid request: method must be a string' } };
+  if (method.startsWith('notifications/')) return null;
+  if (id === undefined || id === null) return { jsonrpc: '2.0', id: null, error: { code: -32600, message: `${method} needs an id` } };
+  const err = (code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
+  const ok = (result) => ({ jsonrpc: '2.0', id, result });
+  if (method === 'initialize') {
+    if (!params || typeof params.protocolVersion !== 'string') return err(-32602, 'initialize needs params.protocolVersion');
+    return ok({ protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'wtf-ui-audit', version: deps.version } });
+  }
+  if (method === 'ping') return ok({});
+  if (method === 'tools/list') return ok({ tools: MCP_TOOLS });
+  if (method === 'tools/call') {
+    const name = params && params.name;
+    if (!MCP_TOOLS.some((t) => t.name === name)) return err(-32602, `unknown tool ${JSON.stringify(name)}`);
+    const toolArgs = params.arguments ?? {};
+    const textRes = (text, isError) => ok({ content: [{ type: 'text', text }], isError });
+    try {
+      const res = await deps.runCli(mcpArgv(name, toolArgs));
+      const text = `exit=${res.code}\n${res.stdout}${res.stderr ? `\nstderr:\n${res.stderr}` : ''}`;
+      return textRes(text, res.code !== 0);
+    } catch (e) {
+      return textRes(`TOOL ERROR ${String((e && e.message) || e)}`, true);
+    }
+  }
+  return err(-32601, `method not found: ${method}`);
 }

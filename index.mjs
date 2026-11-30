@@ -18,7 +18,7 @@ import { createInterface } from 'node:readline';
 import {
   parseArgs, USAGE, normalizeConfig, variantKey, goldenName, baselineKey,
   applyBaseline, buildBaseline, resolveSeverity, buildJUnit, buildHtmlReport, buildSarif, ghLines,
-  extractLinks, scaffoldConfig, parseFailOn,
+  extractLinks, scaffoldConfig, parseFailOn, parseCrawl, crawlFrontier, crawlName,
 } from './lib.mjs';
 
 const require = createRequire(import.meta.url);
@@ -264,14 +264,15 @@ async function runActions(page, actions) {
   }
 }
 
-// page x viewport x colorScheme x reducedMotion
+// page x viewport x colorScheme x reducedMotion (page.fullPage is part of the
+// key: a full-page capture has different dimensions than the viewport one)
 function buildVariants(pages, cfg) {
   const variants = [];
   for (const p of pages) {
     for (const vp of p.viewports ?? cfg.viewports) {
       const scheme = p.colorScheme ?? cfg.colorScheme ?? 'light';
       const rm = p.reducedMotion ?? cfg.reducedMotion ?? false;
-      variants.push({ page: p, vp, scheme, rm, key: variantKey(p.name, vp, scheme, rm) });
+      variants.push({ page: p, vp, scheme, rm, key: variantKey(p.name, vp, scheme, rm, p.fullPage === true) });
     }
   }
   return variants;
@@ -370,6 +371,23 @@ if (args.validate) {
 const outDir = path.resolve(cfgDir, args.out ?? cfg.outDir ?? 'ui-audit-report');
 const goldenDir = path.resolve(cfgDir, cfg.goldenDir ?? 'goldens');
 const baseUrl = cliUrl ?? cfg.baseUrl ?? '';
+let crawlMax = 0;
+if (args.crawl !== undefined) {
+  try {
+    crawlMax = parseCrawl(args.crawl);
+  } catch (e) {
+    console.error(`TOOL ERROR ${ascii(e.message)}`);
+    process.exit(2);
+  }
+  if (!/^https?:\/\//i.test(baseUrl)) {
+    console.error('TOOL ERROR --crawl needs an http(s) base url (config baseUrl or the [url] argument) — file:// has no origin to stay within');
+    process.exit(2);
+  }
+}
+
+// absolute audit URL of a page definition (config pages use relative paths,
+// crawl-discovered pages carry absolute hrefs — both resolve through this)
+const pageUrl = (p) => (baseUrl ? new URL(p.path ?? '/', baseUrl).href : pathToFileURL(path.resolve(cfgDir, p.path)).href);
 
 // Auth: a captured storage state (cookies + localStorage) lets pages behind a login pass the gate.
 const authPath = path.resolve(cfgDir, cfg.storageState ?? '.ui-audit-auth.json');
@@ -462,6 +480,8 @@ const report = {
   baseline: baselineEntries ? baselinePath : args.updateBaseline ? baselinePath : null,
   pages: [],
 };
+// hrefs collected during audit, read between crawl rounds (report.json stays clean)
+const linksByPage = new Map();
 
 const sev = (id) => resolveSeverity(cfg.rules, id);
 
@@ -538,7 +558,7 @@ async function runVariant(v) {
         if (r.request().resourceType() === 'document' || /favicon\./i.test(u) || cfg.ignoreRequestsRe.some((re) => re.test(u))) return;
         resFail.push(`${u} -> HTTP ${s}`);
       });
-      const url = baseUrl ? new URL(v.page.path ?? '/', baseUrl).href : pathToFileURL(path.resolve(cfgDir, v.page.path)).href;
+      const url = pageUrl(v.page);
       entry.url = url;
       const resp = await page.goto(url, { waitUntil: 'load' });
       if (resp && resp.status() >= 400) {
@@ -548,13 +568,32 @@ async function runVariant(v) {
       // networkidle where reachable (polling apps never reach it — settleMs covers them)
       await page.waitForLoadState('networkidle', { timeout: cfg.idleTimeoutMs ?? 10000 }).catch(() => {});
       await page.waitForTimeout(cfg.settleMs ?? 300);
+      const evMs = cfg.evaluateTimeoutMs ?? 30000;
+      if (v.page.fullPage) {
+        // Scroll the whole document first: IntersectionObserver-based lazy content
+        // (images, sections) only materializes in view — auditing without this pass
+        // silently skips everything below the fold. Back to top at the end so
+        // bounding boxes match document coordinates for the capture and the masks.
+        await withTimeout(
+          page.evaluate(async () => {
+            const step = Math.max(300, window.innerHeight - 100);
+            for (let y = 0; y < document.documentElement.scrollHeight; y += step) {
+              window.scrollTo(0, y);
+              await new Promise((r) => setTimeout(r, 150));
+            }
+            window.scrollTo(0, 0);
+            await new Promise((r) => setTimeout(r, 150));
+          }),
+          evMs,
+          'lazy-scroll pass',
+        );
+      }
       await page.addStyleTag({ content: '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}' });
       await page.evaluate(async () => {
         await document.fonts.ready;
         await Promise.all([...document.images].filter((i) => !i.complete).map((i) => i.decode().catch(() => {})));
       });
       await page.addScriptTag({ path: AXE_PATH });
-      const evMs = cfg.evaluateTimeoutMs ?? 30000;
       const axeRes = await withTimeout(
         page.evaluate(async (tags) => window.axe.run(document, { runOnly: { type: 'tag', values: tags } }), axeTags),
         evMs,
@@ -638,30 +677,34 @@ async function runVariant(v) {
         }
       }
       entry.perf = perf;
-      if (cfg.checkLinks) {
-        // Node-side GETs (no browser, no CORS): same-origin only, so an offline
-        // run never touches the internet; SPA hash routes collapse to base and drop out.
-        // Cookies from the (possibly authenticated) context ride along, otherwise
-        // every protected route reads as 401/fake-login on an auth app.
+      if (cfg.checkLinks || crawlMax > 0) {
         const hrefs = await page.evaluate(() => [...document.querySelectorAll('a[href]')].map((a) => a.href));
-        const cookieHeader = (await context.cookies()).map((c) => `${c.name}=${c.value}`).join('; ');
-        const dead = [];
-        await pool(extractLinks(page.url(), hrefs, cfg.maxLinks), 6, async (t) => {
-          try {
-            const resp = await fetch(t, { signal: AbortSignal.timeout(8000), headers: cookieHeader ? { cookie: cookieHeader } : undefined });
-            if (resp.status >= 400) dead.push({ rule: 'broken-link', selector: '', text: '', detail: `${t} -> HTTP ${resp.status}` });
-            resp.body?.cancel().catch(() => {});
-          } catch (e) {
-            dead.push({ rule: 'broken-link', selector: '', text: '', detail: `${t} -> unreachable (${e.name})` });
-          }
-        });
-        heur.push(...dead);
+        // crawl keeps the raw hrefs per page name; one round reads them after the pool
+        if (crawlMax > 0) linksByPage.set(v.page.name, hrefs);
+        if (cfg.checkLinks) {
+          // Node-side GETs (no browser, no CORS): same-origin only, so an offline
+          // run never touches the internet; SPA hash routes collapse to base and drop out.
+          // Cookies from the (possibly authenticated) context ride along, otherwise
+          // every protected route reads as 401/fake-login on an auth app.
+          const cookieHeader = (await context.cookies()).map((c) => `${c.name}=${c.value}`).join('; ');
+          const dead = [];
+          await pool(extractLinks(page.url(), hrefs, cfg.maxLinks), 6, async (t) => {
+            try {
+              const resp = await fetch(t, { signal: AbortSignal.timeout(8000), headers: cookieHeader ? { cookie: cookieHeader } : undefined });
+              if (resp.status >= 400) dead.push({ rule: 'broken-link', selector: '', text: '', detail: `${t} -> HTTP ${resp.status}` });
+              resp.body?.cancel().catch(() => {});
+            } catch (e) {
+              dead.push({ rule: 'broken-link', selector: '', text: '', detail: `${t} -> unreachable (${e.name})` });
+            }
+          });
+          heur.push(...dead);
+        }
       }
       entry.heuristics.push(...heur.map((x) => ({ ...x, level: sev(x.rule) })));
 
       // animations:'disabled' also finishes Web Animations API runs, which the
       // addStyleTag CSS above cannot reach (proved red: WAAPI box drifted the golden).
-      const shot = await page.screenshot({ type: 'png', animations: 'disabled', caret: 'hide' });
+      const shot = await page.screenshot({ type: 'png', animations: 'disabled', caret: 'hide', fullPage: !!v.page.fullPage });
       fs.writeFileSync(path.join(outDir, `${v.key}.current.png`), shot);
       const rects = [];
       for (const sel of v.page.ignore ?? []) for (const loc of await page.locator(sel).all()) rects.push(await loc.boundingBox());
@@ -801,13 +844,31 @@ try {
   browser = launched.browser;
   console.log(`BROWSER ${launched.name}`);
   if (authFile) console.log(`AUTH ${ascii(path.relative(process.cwd(), authFile) || authFile)}`);
-  const variants = buildVariants(pages, cfg);
   const conc = args.concurrency !== undefined ? Number(args.concurrency) : cfg.concurrency;
   if (!Number.isInteger(conc) || conc < 1 || conc > 8) {
     console.error('TOOL ERROR --concurrency must be an integer 1..8');
     exitCode = 2;
   } else {
-    await pool(variants, conc, runVariant);
+    // BFS rounds over the existing audit path: round N+1 audits the same-origin
+    // links round N revealed, until the --crawl budget or a fixed point. Reuses
+    // runVariant whole, so discovered pages get goldens/baseline/reports too.
+    let roundPages = pages;
+    const doneUrls = new Set(roundPages.map(pageUrl));
+    const takenNames = new Set(cfg.pages.map((p) => p.name));
+    let crawlLeft = crawlMax;
+    while (roundPages.length) {
+      await pool(buildVariants(roundPages, cfg), conc, runVariant);
+      if (!crawlLeft) break;
+      const hrefs = [];
+      for (const p of roundPages) hrefs.push(...(linksByPage.get(p.name) ?? []));
+      const found = crawlFrontier(baseUrl, doneUrls, hrefs, crawlLeft);
+      if (!found.length) break;
+      for (const u of found) doneUrls.add(u);
+      const next = found.map((u) => ({ name: crawlName(u, takenNames), path: u }));
+      crawlLeft -= found.length;
+      console.log(`CRAWL +${next.length} page(s): ${ascii(next.map((p) => p.name).join(','))} (budget left ${crawlLeft})`);
+      roundPages = next;
+    }
   }
 } catch (e) {
   console.error(`TOOL ERROR ${ascii(e && e.message ? e.message : e)}`);

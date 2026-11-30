@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>tall fixture</title>
+    <style>
+      body { font-family: Arial, sans-serif; margin: 0; background: #fff; color: #111; }
+      main { padding: 24px; max-width: 720px; }
+      .spacer { height: 2400px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Tall page</h1>
+      <p>Audit content sits above and far below the fold.</p>
+      <div class="spacer"></div>
+      <div id="sentinel" style="height: 120px"></div>
+    </main>
+    <script>
+      // the below-fold content only exists once a scroll brings it into view
+      const s = document.getElementById('sentinel');
+      new IntersectionObserver(
+        (entries, obs) => {
+          for (const e of entries)
+            if (e.isIntersecting) {
+              const p = document.createElement('p');
+              p.style.cssText = 'font-size:6px;color:#111';
+              p.textContent = 'Lazy tiny text revealed only after the scroll pass';
+              s.appendChild(p);
+              obs.disconnect();
+            }
+        },
+        { threshold: 0.5 },
+      ).observe(s);
+    </script>
+  </body>
+</html>

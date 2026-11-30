@@ -491,6 +491,89 @@ check(
 );
 check(!fs.existsSync(path.join(tmp, '.ui-audit-auth.json')), 'refused capture writes no state file');
 
+// ---- --crawl: BFS over same-origin links, hash routes included, budget capped ----
+const crawlCfg = mkCfg('crawl', {
+  baseUrl: base, viewport: vp, goldenDir: 'crawl-goldens', outDir: 'crawl-out',
+  pages: [{ name: 'seed', path: '/crawl-a.html' }],
+});
+const rCrawl = await run(crawlCfg, ['--crawl', '10']);
+const repCrawl = readReport('crawl-out');
+const crawlNames = repCrawl.pages.map((p) => p.name).sort();
+check(
+  rCrawl.status === 0 && repCrawl.pages.length === 5,
+  `--crawl audits seed + 4 discovered pages (exit ${rCrawl.status}, pages ${repCrawl.pages.length}) ${crawlNames.join(',')}`,
+);
+check(crawlNames.some((n) => n.startsWith('crawl-a.html-settings@')), 'hash route #/settings becomes its own audited page (the SPA case)');
+check(crawlNames.some((n) => n.startsWith('crawl-c.html@')), 'a link injected during hydration is discovered');
+check(crawlNames.some((n) => n.startsWith('crawl-d.html@')), 'a page reachable only through a discovered page is found in round 2 (BFS)');
+check(!crawlNames.some((n) => /example|invalid|offsite/.test(n)), 'off-origin links are never followed');
+check(/CRAWL \+3 /.test(rCrawl.stdout) && /CRAWL \+1 /.test(rCrawl.stdout), 'crawl rounds are reported on stdout');
+const rCrawl1 = await run(crawlCfg, ['--crawl', '1']);
+check(readReport('crawl-out').pages.length === 2, `--crawl 1 caps discovery at one page (got ${readReport('crawl-out').pages.length})`);
+const rCrawlBad = await run(crawlCfg, ['--crawl', '0']);
+check(rCrawlBad.status === 2 && /--crawl must be an integer 1\.\.200/.test(rCrawlBad.stderr), '--crawl 0 is a tool error');
+const noBaseCfg = mkCfg('crawlnb', { viewport: vp, goldenDir: 'cnb-goldens', outDir: 'cnb-out', pages: [goodDef] });
+const rCrawlNb = await run(noBaseCfg, ['--crawl', '5']);
+check(rCrawlNb.status === 2 && /needs an http\(s\) base url/.test(rCrawlNb.stderr), '--crawl without an http(s) baseUrl is a tool error');
+
+// ---- page fullPage: scroll pass materializes lazy content, capture spans the document ----
+const pngSize = (f) => {
+  const b = fs.readFileSync(f);
+  return { w: b.readUInt32BE(16), h: b.readUInt32BE(20) };
+};
+const tallPage = { name: 'tall', path: '/tall.html' };
+const foldCfg = mkCfg('fold', { baseUrl: base, viewport: vp, goldenDir: 'fold-goldens', outDir: 'fold-out', pages: [tallPage] });
+await run(foldCfg);
+const foldPage = readReport('fold-out').pages[0];
+check(!(foldPage.heuristics ?? []).some((h) => h.rule === 'tiny-font'), 'without fullPage the below-fold lazy section stays invisible (the blind spot)');
+check(pngSize(path.join(tmp, 'fold-out', 'tall@800x600-light.current.png')).h === 600, 'viewport capture is exactly viewport height');
+const fpCfg = mkCfg('fp', { baseUrl: base, viewport: vp, goldenDir: 'fp-goldens', outDir: 'fp-out', pages: [{ ...tallPage, fullPage: true }] });
+const rFp = await run(fpCfg);
+const fpPage = readReport('fp-out').pages[0];
+check(fpPage.name === 'tall@800x600-light+fp', `fullPage gets its own golden key (got ${fpPage.name})`);
+check((fpPage.heuristics ?? []).some((h) => h.rule === 'tiny-font' && h.text.includes('Lazy tiny text')), 'the scroll pass materializes lazy content and the audit finds its defect');
+const fpShot = pngSize(path.join(tmp, 'fp-out', 'tall@800x600-light+fp.current.png'));
+check(fpShot.h > 2000 && fpShot.w === 800, `fullPage screenshot spans the whole document (got ${fpShot.w}x${fpShot.h})`);
+const rFp2 = await run(fpCfg);
+const fpPage2 = readReport('fp-out').pages[0];
+check(rFp2.status === 1 && fpPage2.diff.status === 'ok', `fullPage capture is deterministic across runs (got ${fpPage2.diff.status})`);
+
+// ---- MCP server: stdio JSON-RPC wrapping the CLI contract ----
+const mcpCfg = mkCfg('mcp', { baseUrl: base, viewport: vp, goldenDir: 'mcp-goldens', outDir: 'mcp-out', pages: [goodDef] });
+const mcpMsgs = await new Promise((res) => {
+  const c = spawn(process.execPath, [path.join(here, 'mcp-server.mjs')], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env } });
+  let out = '';
+  const done = () => {
+    c.kill();
+    res(out.split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  };
+  c.stdout.on('data', (d) => {
+    out += d;
+    if (out.split('\n').filter(Boolean).length >= 5) done();
+  });
+  const send = (o) => c.stdin.write(`${JSON.stringify(o)}\n`);
+  send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {} } });
+  send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+  send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'ui_audit_validate', arguments: { config: mcpCfg } } });
+  send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'ui_audit_run', arguments: { config: mcpCfg } } });
+  send({ jsonrpc: '2.0', id: 5, method: 'oops/nope' });
+  setTimeout(done, 120000);
+});
+const byId = Object.fromEntries(mcpMsgs.map((m) => [m.id, m]));
+check(
+  byId[1]?.result?.serverInfo?.name === 'wtf-ui-audit' && byId[1]?.result?.serverInfo?.version === pkgVer && byId[1]?.result?.protocolVersion === '2025-03-26',
+  `MCP initialize names the server (got ${JSON.stringify(byId[1]?.result?.serverInfo)})`,
+);
+check((byId[2]?.result?.tools ?? []).map((t) => t.name).join(',') === 'ui_audit_run,ui_audit_validate', 'tools/list advertises both tools');
+check(byId[3]?.result?.content?.[0]?.text?.includes('VALIDATE ok') && byId[3]?.result?.isError === false, 'ui_audit_validate returns the CLI verdict text');
+check(
+  byId[4]?.result?.content?.[0]?.text?.includes('TOTAL pages=1') && byId[4]?.result?.isError === false && fs.existsSync(path.join(tmp, 'mcp-out', 'report.json')),
+  'ui_audit_run audits through the CLI and reports TOTAL (report.json written)',
+);
+check(byId[5]?.error?.code === -32601, `unknown method answers -32601 (got ${JSON.stringify(byId[5]?.error)})`);
+check(mcpMsgs.every((m) => !m.id || m.result || m.error), 'every request gets exactly one response; notifications none');
+
 server.close();
 console.log(failed === 0 ? 'SELFTEST OK' : `SELFTEST FAILED count=${failed}`);
 process.exit(failed === 0 ? 0 : 1);

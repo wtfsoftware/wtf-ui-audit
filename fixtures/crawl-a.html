@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>crawl seed fixture</title>
+    <style>
+      body { font-family: Arial, sans-serif; margin: 0; background: #fff; color: #111; }
+      main { padding: 24px; max-width: 720px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Crawl seed</h1>
+      <p>Links an SPA shell would render: a route below, a hash route and an off-site link.</p>
+      <nav>
+        <a href="crawl-b.html">Page B</a>
+        <a href="#/settings">Settings route</a>
+        <a href="https://example.invalid/offsite">Off site</a>
+      </nav>
+      <script>
+        // the SPA case: this route only exists after hydration
+        setTimeout(() => {
+          const a = document.createElement('a');
+          a.href = '/crawl-c.html';
+          a.textContent = 'Injected route';
+          document.querySelector('nav').appendChild(a);
+        }, 150);
+      </script>
+    </main>
+  </body>
+</html>

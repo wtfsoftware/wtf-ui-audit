@@ -1,16 +1,18 @@
 {
   "name": "wtf-ui-audit",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Headless UI quality gate: axe-core WCAG checks, layout heuristics (overflow, clipped text, tiny fonts, small tap targets, spacing, focus ring), HTTP status, broken-link and perf budgets (LCP/TTFB/load/CLS), severity levels, baseline ratchet and golden-screenshot diff over playwright-core. Framework-agnostic: point it at any local URL.",
   "type": "module",
   "license": "MIT",
   "author": "wtfsoftware",
   "bin": {
-    "wtf-ui-audit": "index.mjs"
+    "wtf-ui-audit": "index.mjs",
+    "wtf-ui-audit-mcp": "mcp-server.mjs"
   },
   "files": [
     "index.mjs",
-    "lib.mjs"
+    "lib.mjs",
+    "mcp-server.mjs"
   ],
   "engines": {
     "node": ">=20"

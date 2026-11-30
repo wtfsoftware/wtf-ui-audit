@@ -4,7 +4,7 @@ import {
   parseArgs, normalizeConfig, resolveSeverity, variantKey, goldenName, osTag,
   baselineKey, applyBaseline, buildBaseline, escapeHtml, buildJUnit, buildHtmlReport, ghLines,
   USAGE, compileFilters, extractLinks, scaffoldConfig, parseFailOn, FAIL_KINDS, buildSarif,
-  ACTION_CMDS,
+  ACTION_CMDS, parseCrawl, crawlFrontier, crawlName, MCP_TOOLS, mcpArgv, mcpHandle,
 } from '../lib.mjs';
 
 describe('parseArgs', () => {
@@ -826,5 +826,283 @@ describe('mutant killers: fifth layer (validator exactness, sarif/html strings)'
     expect(sm).toContain('>golden vs current</a>');
     expect(buildHtmlReport(mk({ name: 'c', diff: { status: 'ok', ratio: 0 } }))).not.toContain('diff.png');
     expect(buildHtmlReport(mk({ name: 'p', perf: {} }))).toContain('lcp=-ms ttfb=-ms load=-ms cls=-');
+  });
+});
+
+describe('--crawl: parseCrawl', () => {
+  it('accepts integers 1..200', () => {
+    expect(parseCrawl('1')).toBe(1);
+    expect(parseCrawl(200)).toBe(200);
+  });
+  it('rejects 0, 201, fractions, words', () => {
+    for (const bad of [0, 201, 1.5, 'abc', '', null, undefined])
+      expect(() => parseCrawl(bad)).toThrow('--crawl must be an integer 1..200');
+  });
+});
+
+describe('--crawl: crawlFrontier', () => {
+  const base = 'http://h:8080/app/index.html';
+  it('keeps same-origin links including hash routes (the SPA case)', () => {
+    const out = crawlFrontier(base, [base], ['#/settings', '/docs/a', 'http://h:8080/x?y=1'], 10);
+    expect(out).toEqual(['http://h:8080/app/index.html#/settings', 'http://h:8080/docs/a', 'http://h:8080/x?y=1']);
+  });
+  it('drops off-origin, non-http schemes, queued pages and duplicates', () => {
+    const queued = ['http://h:8080/known'];
+    const out = crawlFrontier(base, queued, ['https://elsewhere/x', 'mailto:a@b.c', 'javascript:void(0)', '/known', '/known', 'http://'], 10);
+    expect(out).toEqual([]);
+  });
+  it('strips queries inside the hash so route identity is stable', () => {
+    expect(crawlFrontier(base, [], ['#/list?tab=2'], 5)).toEqual(['http://h:8080/app/index.html#/list']);
+  });
+  it('caps at max, in input order', () => {
+    const out = crawlFrontier(base, [], ['/a', '/b', '/c'], 2);
+    expect(out).toEqual(['http://h:8080/a', 'http://h:8080/b']);
+  });
+});
+
+describe('--crawl: crawlName', () => {
+  it('slugifies path+hash, lowercased, golden-safe', () => {
+    const taken = new Set();
+    expect(crawlName('http://h/Settings/Team#Tab-2', taken)).toBe('settings-team-tab-2');
+  });
+  it('root and hash-only routes', () => {
+    expect(crawlName('http://h/', new Set())).toBe('root');
+    expect(crawlName('http://h/#/home', new Set())).toBe('home');
+  });
+  it('uniquifies against taken with numeric suffixes', () => {
+    const taken = new Set(['about']);
+    expect(crawlName('http://h/about', taken)).toBe('about-2');
+    expect(crawlName('http://h/about', taken)).toBe('about-3');
+  });
+  it('caps the slug at 60 chars before suffixing', () => {
+    const taken = new Set();
+    const n = crawlName('http://h/' + 'x'.repeat(200), taken);
+    expect(n.length).toBeLessThanOrEqual(60);
+    expect(/^[A-Za-z0-9._-]+$/.test(n)).toBe(true);
+  });
+});
+
+describe('page fullPage key', () => {
+  it('is accepted as a boolean page key', () => {
+    const cfg = normalizeConfig({ pages: [{ name: 'a', path: '/', fullPage: true }] });
+    expect(cfg.pages[0].fullPage).toBe(true);
+  });
+  it('rejects non-boolean fullPage', () => {
+    expect(() => normalizeConfig({ pages: [{ name: 'a', path: '/', fullPage: 'yes' }] })).toThrow('page a: fullPage must be a boolean');
+  });
+  it('variantKey adds an +fp suffix so the full-page golden cannot collide', () => {
+    expect(variantKey('a', { width: 800, height: 600 }, 'light', false)).toBe('a@800x600-light');
+    expect(variantKey('a', { width: 800, height: 600 }, 'light', true, true)).toBe('a@800x600-light+rm+fp');
+  });
+});
+
+describe('MCP: tool surface', () => {
+  it('lists the two tools with closed object schemas', () => {
+    expect(MCP_TOOLS.map((t) => t.name)).toEqual(['ui_audit_run', 'ui_audit_validate']);
+    for (const t of MCP_TOOLS) {
+      expect(t.inputSchema.type).toBe('object');
+      expect(t.inputSchema.additionalProperties).toBe(false);
+      expect(t.description.length).toBeGreaterThan(20);
+    }
+  });
+  it('maps args to CLI argv in flag order', () => {
+    expect(
+      mcpArgv('ui_audit_run', { url: 'http://x', pages: 'a,b', serve: 'npm run dev', failOn: 'axe', crawl: 5, update: true, updateBaseline: true, config: 'c.json' }),
+    ).toEqual(['--config', 'c.json', 'http://x', '--pages', 'a,b', '--serve', 'npm run dev', '--fail-on', 'axe', '--crawl', '5', '--update', '--update-baseline']);
+  });
+  it('validate tool takes only config; unknown tool args are a phantom-control error', () => {
+    expect(mcpArgv('ui_audit_validate', { config: 'c.json' })).toEqual(['--config', 'c.json', '--validate']);
+    expect(() => mcpArgv('ui_audit_validate', { url: 'http://x' })).toThrow('unknown argument "url" for ui_audit_validate');
+    expect(() => mcpArgv('ui_audit_run', { nope: 1 })).toThrow('unknown argument "nope" for ui_audit_run');
+  });
+  it('undefined args mean zero extra flags', () => {
+    expect(mcpArgv('ui_audit_run', undefined)).toEqual([]);
+  });
+});
+
+describe('MCP: mcpHandle protocol dispatch', () => {
+  const deps = (code = 0, stdout = 'TOTAL exit=0\n', stderr = '') => ({
+    version: '9.9.9',
+    calls: [],
+    runCli(argv) {
+      this.calls.push(argv);
+      return Promise.resolve({ code, stdout, stderr });
+    },
+  });
+  it('initialize echoes protocolVersion and names the server', async () => {
+    const r = await mcpHandle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {} } }, deps());
+    expect(r).toEqual({
+      jsonrpc: '2.0',
+      id: 1,
+      result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'wtf-ui-audit', version: '9.9.9' } },
+    });
+  });
+  it('initialize without protocolVersion is invalid params', async () => {
+    const r = await mcpHandle({ jsonrpc: '2.0', id: 2, method: 'initialize', params: {} }, deps());
+    expect(r.error.code).toBe(-32602);
+  });
+  it('notifications answer nothing; other methods without an id are -32600', async () => {
+    expect(await mcpHandle({ jsonrpc: '2.0', method: 'notifications/initialized' }, deps())).toBeNull();
+    const r = await mcpHandle({ jsonrpc: '2.0', method: 'tools/list' }, deps());
+    expect(r.id).toBeNull();
+    expect(r.error.code).toBe(-32600);
+  });
+  it('ping answers empty result; unknown method is -32601', async () => {
+    expect(await mcpHandle({ id: 3, method: 'ping' }, deps())).toEqual({ jsonrpc: '2.0', id: 3, result: {} });
+    expect((await mcpHandle({ id: 4, method: 'resources/list' }, deps())).error.code).toBe(-32601);
+  });
+  it('tools/list returns the tool list', async () => {
+    const r = await mcpHandle({ id: 5, method: 'tools/list' }, deps());
+    expect(r.result.tools).toEqual(MCP_TOOLS);
+  });
+  it('tools/call spawns the CLI and wraps stdout with the exit code', async () => {
+    const d = deps(0, 'VALIDATE ok\n');
+    const r = await mcpHandle({ id: 6, method: 'tools/call', params: { name: 'ui_audit_validate', arguments: { config: 'c.json' } } }, d);
+    expect(d.calls).toEqual([['--config', 'c.json', '--validate']]);
+    expect(r.result).toEqual({ content: [{ type: 'text', text: 'exit=0\nVALIDATE ok\n' }], isError: false });
+  });
+  it('findings exit=1 is isError with stderr appended; exit=2 likewise', async () => {
+    const r = await mcpHandle({ id: 7, method: 'tools/call', params: { name: 'ui_audit_run', arguments: { url: 'http://x' } } }, deps(1, 'TOTAL exit=1\n', 'warn text'));
+    expect(r.result.isError).toBe(true);
+    expect(r.result.content[0].text).toBe('exit=1\nTOTAL exit=1\n\nstderr:\nwarn text');
+  });
+  it('unknown tool is a -32602 protocol error, not a spawned process', async () => {
+    const d = deps();
+    const r = await mcpHandle({ id: 8, method: 'tools/call', params: { name: 'ui_audit_wipe' } }, d);
+    expect(r.error.code).toBe(-32602);
+    expect(d.calls).toEqual([]);
+  });
+  it('a spawner rejection becomes an error text, not a crash', async () => {
+    const r = await mcpHandle({ id: 9, method: 'tools/call', params: { name: 'ui_audit_run', arguments: { url: 'x' } } }, { version: 'v', runCli: () => Promise.reject(new Error('ENOENT spawn')) });
+    expect(r.result.isError).toBe(true);
+    expect(r.result.content[0].text).toBe('TOOL ERROR ENOENT spawn');
+  });
+  it('malformed messages never throw', async () => {
+    expect((await mcpHandle({}, deps())).error.code).toBe(-32600);
+    expect((await mcpHandle(null, deps())).error.code).toBe(-32600);
+    expect((await mcpHandle({ id: 10, method: 42 }, deps())).error.code).toBe(-32600);
+  });
+});
+
+describe('USAGE mentions the new surface', () => {
+  it('--crawl and the MCP server appear in --help', () => {
+    expect(USAGE).toContain('--crawl <1..200>');
+    expect(USAGE).toContain('wtf-ui-audit-mcp');
+  });
+  it('parseArgs accepts --crawl with a value only', () => {
+    expect(parseArgs(['--crawl', '7']).crawl).toBe('7');
+    expect(() => parseArgs(['--crawl'])).toThrow('--crawl requires a value');
+  });
+});
+
+// The MCP tool list and the JSON-RPC error envelopes are the agent-visible
+// contract: pin them exactly, so a drifted description or message is red.
+describe('MCP contract pins', () => {
+  it('MCP_TOOLS is pinned verbatim (names, descriptions, schemas)', () => {
+    expect(MCP_TOOLS).toEqual([
+      {
+        name: 'ui_audit_run',
+        description:
+          'Run the wtf-ui-audit UI quality gate against a URL or config and return the tool output ' +
+          '(findings, verdict and report paths). exit=0 clean, exit=1 findings, exit=2 tool error.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            url: { type: 'string', description: 'Site under audit, e.g. http://localhost:5173 (same as the bare CLI argument)' },
+            config: { type: 'string', description: 'Path to ui-audit.config.json (default: ./ui-audit.config.json)' },
+            pages: { type: 'string', description: 'Comma-separated page names to audit (subset)' },
+            serve: { type: 'string', description: 'Command that starts the dev/preview server to audit' },
+            failOn: { type: 'string', description: 'Comma-separated kinds that can fail the run: axe|heur|net|golden|page' },
+            crawl: { type: 'integer', description: 'Also audit same-origin links found on the pages (1..200)', minimum: 1, maximum: 200 },
+            update: { type: 'boolean', description: 'Re-pin golden screenshots (intentional redesign only)' },
+            updateBaseline: { type: 'boolean', description: 'Pin current findings as the baseline ratchet' },
+          },
+          additionalProperties: false,
+        },
+      },
+      {
+        name: 'ui_audit_validate',
+        description: 'Validate a ui-audit config file and report page/variant counts without starting a browser.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            config: { type: 'string', description: 'Path to ui-audit.config.json (default: ./ui-audit.config.json)' },
+          },
+          additionalProperties: false,
+        },
+      },
+    ]);
+  });
+
+  const deps = { version: '0.0.0', runCli: async () => ({ stdout: '', stderr: '', code: 0 }) };
+
+  it('non-string method: exact envelope, caller id preserved', async () => {
+    expect(await mcpHandle({ jsonrpc: '2.0', id: 7, method: 42 }, deps)).toEqual({
+      jsonrpc: '2.0',
+      id: 7,
+      error: { code: -32600, message: 'invalid request: method must be a string' },
+    });
+  });
+  it('request without an id: exact -32600 message', async () => {
+    expect(await mcpHandle({ jsonrpc: '2.0', method: 'tools/list' }, deps)).toEqual({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600, message: 'tools/list needs an id' },
+    });
+  });
+  it('explicit id null is refused too (not laundered by ?? null)', async () => {
+    expect(await mcpHandle({ jsonrpc: '2.0', id: null, method: 'ping' }, deps)).toEqual({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600, message: 'ping needs an id' },
+    });
+  });
+  it('initialize without protocolVersion: exact -32602 message', async () => {
+    expect(await mcpHandle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, deps)).toEqual({
+      jsonrpc: '2.0',
+      id: 1,
+      error: { code: -32602, message: 'initialize needs params.protocolVersion' },
+    });
+  });
+  it('unknown tool: exact -32602 message with JSON-quoted name', async () => {
+    expect(await mcpHandle({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'zap' } }, deps)).toEqual({
+      jsonrpc: '2.0',
+      id: 2,
+      error: { code: -32602, message: 'unknown tool "zap"' },
+    });
+  });
+  it('unknown method: exact -32601 message', async () => {
+    expect(await mcpHandle({ jsonrpc: '2.0', id: 3, method: 'resources/list' }, deps)).toEqual({
+      jsonrpc: '2.0',
+      id: 3,
+      error: { code: -32601, message: 'method not found: resources/list' },
+    });
+  });
+});
+
+describe('crawl boundary pins', () => {
+  const base = 'http://h:8080/app/index.html';
+  it('dedupes the same href twice within one frontier list', () => {
+    expect(crawlFrontier(base, [], ['/dup', '/dup'], 10)).toEqual(['http://h:8080/dup']);
+  });
+  it('collapses runs of unsafe characters into one dash', () => {
+    expect(crawlName('http://h/x#/r', new Set())).toBe('x-r');
+    expect(crawlName('http://h/#/x', new Set())).toBe('x');
+    expect(crawlName('http://h/x#/', new Set())).toBe('x');
+  });
+  it('trims a trailing dash introduced by the 60-char cut', () => {
+    expect(crawlName(`http://h/${'a'.repeat(59)}/b`, new Set())).toBe('a'.repeat(59));
+  });
+  it('trims leading and trailing dot runs (dots are legal chars, not collapsed)', () => {
+    expect(crawlName('http://h/..x', new Set())).toBe('x');
+    expect(crawlName('http://h/x..', new Set())).toBe('x');
+  });
+  it('trims dots left dangling by the 60-char cut', () => {
+    expect(crawlName(`http://h/${'a'.repeat(58)}..bb`, new Set())).toBe('a'.repeat(58));
+  });
+  it('remembers every handed-out name, including the first', () => {
+    const taken = new Set();
+    expect(crawlName('http://h/page', taken)).toBe('page');
+    expect(crawlName('http://h/page', taken)).toBe('page-2');
   });
 });
