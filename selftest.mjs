@@ -17,6 +17,12 @@ fs.mkdirSync(tmp, { recursive: true });
 const NOT_FOUND = '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Not Found</title></head><body><main><h1>404 Not Found</h1><p>The requested page does not exist.</p></main></body></html>';
 const server = http.createServer((req, res) => {
   const reqPath = decodeURIComponent(req.url.split('?')[0]);
+  if (reqPath === '/hang') {
+    // never-ending response: the netabort fixture aborts it the way an SPA unmount does
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.flushHeaders();
+    return;
+  }
   const file = path.join(here, 'fixtures', reqPath.endsWith('/') ? `${reqPath}index.html` : reqPath);
   if (!file.startsWith(path.join(here, 'fixtures')) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
     res.writeHead(404, { 'content-type': 'text/html; charset=utf-8' });
@@ -433,6 +439,34 @@ check(
   `subresource 404 becomes a net finding (exit ${rNet.status}) ${JSON.stringify(netPage.consoleErrors)}`,
 );
 check(!(netPage.consoleErrors ?? []).some((c) => /favicon/.test(c.message)), 'favicon noise never enters findings');
+check(
+  !(netPage.consoleErrors ?? []).some((c) => /^Failed to load resource/.test(c.message)),
+  `one 404 subresource is never double-reported by the generic URL-less console line (got ${JSON.stringify(netPage.consoleErrors)})`,
+);
+
+// ---- an intentional fetch abort (SPA unmount teardown) is not a net finding ----
+const abortCfg = mkCfg('abort', {
+  baseUrl: base, viewport: vp, goldenDir: 'abort-goldens', outDir: 'abort-out',
+  pages: [{ name: 'netabort', path: '/netabort.html' }],
+});
+const rAbort = await run(abortCfg);
+const abortPage = readReport('abort-out').pages[0];
+check(
+  rAbort.status === 0 && !(abortPage.consoleErrors ?? []).some((c) => /ERR_ABORTED/.test(c.message)),
+  `aborted in-flight fetch stays out of net findings (exit ${rAbort.status}) ${JSON.stringify(abortPage.consoleErrors)}`,
+);
+
+// ---- a 404 iframe document is a broken embed and must be reported with its URL ----
+const frameCfg = mkCfg('netframe', {
+  baseUrl: base, viewport: vp, goldenDir: 'netframe-goldens', outDir: 'netframe-out',
+  pages: [{ name: 'netframe', path: '/netframe.html' }],
+});
+const rFrame = await run(frameCfg);
+const frameMsgs = (readReport('netframe-out').pages[0].consoleErrors ?? []).map((c) => c.message);
+check(
+  rFrame.status === 1 && frameMsgs.some((m) => m.includes('/missing-frame.html') && m.endsWith('HTTP 404')),
+  `404 iframe document is reported with its URL (exit ${rFrame.status}) ${JSON.stringify(frameMsgs)}`,
+);
 
 // ---- shadow DOM: heuristics pierce open shadow roots ----
 const shCfg = mkCfg('sh', { baseUrl: base, viewport: vp, goldenDir: 'sh-goldens', outDir: 'sh-out', pages: [{ name: 'shadow', path: '/shadow.html' }] });

@@ -560,6 +560,10 @@ async function runVariant(v) {
         if (m.type() !== 'error') return;
         if (/favicon\./i.test(m.location()?.url ?? '')) return;
         const t = m.text();
+        // Chromium logs every failed subresource as a generic, URL-less "Failed to
+        // load resource" line; the response/requestfailed listeners report the same
+        // failure with a URL — keeping both double-counts and merges baseline keys
+        if (/^Failed to load resource\b/.test(t)) return;
         if (cfg.ignoreConsoleRe.some((re) => re.test(t))) return;
         contextErrs.push(t);
       });
@@ -570,16 +574,21 @@ async function runVariant(v) {
       page.on('requestfailed', (r) => {
         const u = r.url();
         if (/favicon\./i.test(u) || cfg.ignoreRequestsRe.some((re) => re.test(u))) return;
-        reqFail.push(`${u} ${r.failure()?.errorText ?? ''}`);
+        const err = r.failure()?.errorText ?? '';
+        // deliberate AbortController cancellations (SPA unmount, page-close teardown)
+        // are normal lifecycle, not UI-quality signals
+        if (err === 'net::ERR_ABORTED') return;
+        reqFail.push(`${u} ${err}`);
       });
-      // 4xx/5xx subresources (missing image/font/script) are otherwise invisible:
-      // they fire neither console nor requestfailed events in Chromium
+      // 4xx/5xx subresources (missing image/font/script) need this listener: Chromium's
+      // console line for them is generic and URL-less, so the URL-bearing finding
+      // comes from here. Skip only the top-level navigation response (already a
+      // bad-status finding); a 404 iframe document is a broken embed and stays visible.
       page.on('response', (r) => {
         const s = r.status();
         if (s < 400) return;
         const u = r.url();
-        // the navigation response itself is already a bad-status finding
-        if (r.request().resourceType() === 'document' || /favicon\./i.test(u) || cfg.ignoreRequestsRe.some((re) => re.test(u))) return;
+        if ((r.request().resourceType() === 'document' && r.frame() === page.mainFrame()) || /favicon\./i.test(u) || cfg.ignoreRequestsRe.some((re) => re.test(u))) return;
         resFail.push(`${u} -> HTTP ${s}`);
       });
       const url = pageUrl(v.page);

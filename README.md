@@ -219,13 +219,16 @@ exception); `target-spacing` (WCAG 2.2 SC 2.5.8 24px spacing box — axe covers 
 the AAA 44px rule); `focus-invisible` (`:focus-visible` outline removed with no
 replacement); `text-overlap` (opt-in `checkOverlap`: covered by another element via
 hit-testing); console/page errors, failed requests and **4xx/5xx subresources**
-(a missing image/font/script answers HTTP 404 without firing any console event) —
+(a missing image/font/script answers HTTP 404 without firing any console event; the
+URL-less Chromium summary line is dropped so one failure never counts twice, and a
+**404 iframe document** is reported with its URL — a broken embed must stay visible) —
 severity via `rules.net`; `broken-link` (opt-in `checkLinks`); perf budgets
 (`lcpMs`, `ttfbMs`, `loadMs`, `cls`); golden screenshot diff. Layout heuristics
 pierce **open shadow roots** (lit/stencil components are not a blind spot) and run
 in every **iframe** (findings tagged with the frame url). The focus scan covers up
 to 1000 elements per frame; a capped scan reports `focus unchecked=N` instead of
-passing as complete.
+passing as complete. Deliberate request cancellations (`net::ERR_ABORTED` — an SPA
+unmounting mid-fetch) are normal teardown and never flagged.
 
 ## Goldens and determinism
 
