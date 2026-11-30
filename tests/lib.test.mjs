@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import {
   parseArgs, normalizeConfig, resolveSeverity, variantKey, goldenName, osTag,
   baselineKey, applyBaseline, buildBaseline, escapeHtml, buildJUnit, buildHtmlReport, ghLines,
-  USAGE, compileFilters, extractLinks, scaffoldConfig,
+  USAGE, compileFilters, extractLinks, scaffoldConfig, parseFailOn, FAIL_KINDS, buildSarif,
+  ACTION_CMDS,
 } from '../lib.mjs';
 
 describe('parseArgs', () => {
@@ -127,7 +129,7 @@ describe('reports', () => {
   });
   it('junit counts only non-warn findings as failures and escapes attributes', () => {
     const xml = buildJUnit(report);
-    expect(xml).toContain('<testsuites name="ui-audit"');
+    expect(xml).toContain('<testsuites name="wtf-ui-audit"');
     expect(xml).toContain('axe:color-contrast');
     expect(xml).toContain('heur:bad-status');
     expect(xml).toContain('name="net"');
@@ -146,7 +148,7 @@ describe('reports', () => {
     const many = { ...report, pages: [fakePage({ heuristics: Array.from({ length: 60 }, (_, i) => ({ rule: 'r' + i, selector: 's', detail: 'd %x', level: 'error' })) })] };
     const lines = ghLines(many, 5);
     expect(lines).toHaveLength(5);
-    expect(lines[0]).toMatch(/^::error title=ui-audit v1 \[r0\]::s d %25x$/);
+    expect(lines[0]).toMatch(/^::error title=wtf-ui-audit v1 \[r0\]::s d %25x$/);
     expect(ghLines(report).some((l) => l.includes('[tiny-font]'))).toBe(false);
   });
   it('html report is self-contained, escaped and shows state', () => {
@@ -284,13 +286,14 @@ describe('reports second layer', () => {
     });
     expect(warnHtml).toContain('meh (warn)');
   });
-  it('html: cls shown when present, absent for legacy reports; errorShot links failure screenshot', () => {
+  it('html: cls shown when present, "-" when absent; errorShot links failure screenshot', () => {
     const rep = (over) => ({ generatedAt: '2026-01-01T00:00:00.000Z', baseUrl: 'http://b', pages: [page(over)] });
     const withCls = buildHtmlReport(rep({ name: 'p', perf: { lcp: 1, ttfb: 2, loadMs: 3, cls: 0.17 } }));
     expect(withCls).toContain('url: <code>http://x</code> · golden: ok (0.000%) · new=0 warn=0 fixed=0 · lcp=1ms ttfb=2ms load=3ms cls=0.17</p>');
+    // unmeasured values render "-", never silently disappear (an absent field
+    // reads like "nothing to worry about", a dash reads like "no data")
     const legacy = buildHtmlReport(rep({ name: 'p', perf: { lcp: 1, ttfb: 2, loadMs: 3 } }));
-    expect(legacy).toContain('load=3ms</p>');
-    expect(legacy).not.toContain('cls=');
+    expect(legacy).toContain('lcp=1ms ttfb=2ms load=3ms cls=-</p>');
     const shotHtml = buildHtmlReport(rep({ name: 'e', status: 'error', error: 'nav died', errorShot: true }));
     expect(shotHtml).toContain('e.error.png');
     expect(shotHtml).toContain('failure screenshot');
@@ -312,7 +315,7 @@ describe('mutant killers: args and usage', () => {
     expect(parseArgs([])).toEqual({ update: false, 'update-baseline': false, help: false, version: false, init: false, updateBaseline: false });
   });
   it('USAGE text lists every flag', () => {
-    for (const f of ['usage: ui-audit', '[url]', '--config', '--pages', '--update-baseline', '--serve', '--base-url', '--out', '--concurrency', '--init', '--capture-login', '--headless', '--version']) {
+    for (const f of ['usage: wtf-ui-audit', '[url]', '--config', '--pages', '--update-baseline', '--serve', '--base-url', '--out', '--concurrency', '--init', '--capture-login', '--headless', '--version']) {
       expect(USAGE).toContain(f);
     }
   });
@@ -466,7 +469,7 @@ describe('mutant killers: report content', () => {
     expect(xml).toContain('#t 10px');
     expect(xml).not.toContain('warn-meh');
     expect(xml).toContain('tests="3" failures="2"');
-    expect(xml).toContain('<testsuites name="ui-audit" tests="3" failures="2">');
+    expect(xml).toContain('<testsuites name="wtf-ui-audit" tests="3" failures="2">');
     expect(xml).not.toContain('Stryker was here');
   });
   it('junit: golden fail message with ratio; control chars stripped', () => {
@@ -548,14 +551,14 @@ describe('mutant killers: fourth layer (survivor-killing boundaries)', () => {
         { id: 'ax2', impact: 'minor', nodes: ['node2'], level: 'warn' },
       ],
     }));
-    expect(lines).toEqual(['::error title=ui-audit g [ax1]::node1 ; node2']);
+    expect(lines).toEqual(['::error title=wtf-ui-audit g [ax1]::node1 ; node2']);
   });
   it('gh: console warn excluded, error kept', () => {
     const lines = ghLines(mk({
       name: 'c',
       consoleErrors: [{ message: 'cerr', level: 'error' }, { message: 'quiet', level: 'warn' }],
     }));
-    expect(lines).toEqual(['::error title=ui-audit c [net]::cerr']);
+    expect(lines).toEqual(['::error title=wtf-ui-audit c [net]::cerr']);
   });
   it('gh: clean page emits zero annotations (no golden, no page-error)', () => {
     expect(ghLines(mk({ name: 'ok' }))).toEqual([]);
@@ -624,7 +627,204 @@ describe('mutant killers: fourth layer (survivor-killing boundaries)', () => {
     expect(buildJUnit(rep)).not.toContain('Stryker was here');
     expect(buildHtmlReport(rep)).not.toContain('Stryker was here');
     const lines = ghLines(rep);
-    expect(lines).toContain('::error title=ui-audit e [h]::sel ');
-    expect(lines).toContain('::error title=ui-audit e [page-error]::');
+    expect(lines).toContain('::error title=wtf-ui-audit e [h]::sel ');
+    expect(lines).toContain('::error title=wtf-ui-audit e [page-error]::');
+  });
+});
+
+describe('parseFailOn (--fail-on categories)', () => {
+  it('accepts comma lists, trims spaces, returns a Set', () => {
+    expect(parseFailOn('axe, golden')).toEqual(new Set(['axe', 'golden']));
+    expect(parseFailOn('net')).toEqual(new Set(['net']));
+  });
+  it('exact rejections: empty list and unknown category', () => {
+    expect(() => parseFailOn('')).toThrow(new Error('--fail-on needs at least one of axe|heur|net|golden|page'));
+    expect(() => parseFailOn(' , ')).toThrow(new Error('--fail-on needs at least one of axe|heur|net|golden|page'));
+    expect(() => parseFailOn()).toThrow(new Error('--fail-on needs at least one of axe|heur|net|golden|page'));
+    expect(() => parseFailOn('axe,nope')).toThrow(new Error('--fail-on: unknown category "nope" (axe|heur|net|golden|page)'));
+  });
+  it('FAIL_KINDS matches the documented categories', () => {
+    expect(FAIL_KINDS).toEqual(['axe', 'heur', 'net', 'golden', 'page']);
+  });
+  it('CLI flags: --fail-on value and --validate flag parse; removed --mcp is rejected', () => {
+    expect(parseArgs(['--fail-on', 'axe,net']).failOn).toBe('axe,net');
+    expect(parseArgs(['--validate']).validate).toBe(true);
+    expect(() => parseArgs(['--mcp'])).toThrow(/unknown flag: --mcp/);
+  });
+});
+
+describe('waitFor state modifier and exactly-one-command rule', () => {
+  const withActions = (actions) => normalizeConfig({ pages: [{ name: 'a', path: '/', actions }] });
+  it('accepts state attached|detached|visible|hidden on waitFor', () => {
+    for (const state of ['attached', 'detached', 'visible', 'hidden'])
+      expect(() => withActions([{ waitFor: '#w', state }])).not.toThrow();
+  });
+  it('rejects unknown state and state on a non-waitFor action (exact messages)', () => {
+    expect(() => withActions([{ waitFor: '#w', state: 'gone' }])).toThrow(
+      new Error('config: page a: waitFor state must be attached|detached|visible|hidden, got "gone"'));
+    expect(() => withActions([{ click: '#c', state: 'visible' }])).toThrow(
+      new Error('config: page a: "state" is only valid on a waitFor action'));
+  });
+  it('rejects zero and multiple command keys (executor if-chains drop extras silently)', () => {
+    expect(() => withActions([{}])).toThrow(new Error('config: page a: action needs exactly one command key, got {}'));
+    expect(() => withActions([{ text: 'x' }])).toThrow(new Error('config: page a: action needs exactly one command key, got {"text":"x"}'));
+    expect(() => withActions([{ click: '#c', wait: 1 }])).toThrow(new Error('config: page a: action needs exactly one command key, got {"click":"#c","wait":1}'));
+  });
+});
+
+describe('strict config keys and knob types', () => {
+  const base = () => ({ pages: [{ name: 'a', path: '/' }] });
+  it('rejects typo top-level keys (phantom controls the run would ignore)', () => {
+    expect(() => normalizeConfig({ ...base(), checkLink: true })).toThrow(
+      new Error('config: unknown top-level key "checkLink" (see README config reference)'));
+  });
+  it('rejects unknown page keys', () => {
+    expect(() => normalizeConfig({ pages: [{ name: 'a', path: '/', action: [] }] })).toThrow(
+      new Error('config: page a: unknown key "action"'));
+  });
+  it('wrong-typed knobs are exit-2 config errors, not TypeErrors mid-run', () => {
+    expect(() => normalizeConfig({ ...base(), outDir: 5 })).toThrow(new Error('config: outDir must be a non-empty path string'));
+    expect(() => normalizeConfig({ ...base(), outDir: '  ' })).toThrow(new Error('config: outDir must be a non-empty path string'));
+    expect(() => normalizeConfig({ ...base(), baseUrl: 42 })).toThrow(new Error('config: baseUrl must be a string'));
+    expect(() => normalizeConfig({ ...base(), baseUrl: 'ftp://x' })).toThrow(new Error('config: baseUrl must be an http(s) URL, got "ftp://x"'));
+    expect(() => normalizeConfig({ ...base(), evaluateTimeoutMs: 999 })).toThrow(new Error('config: evaluateTimeoutMs must be an integer >= 1000'));
+  });
+  it('accepts http(s) baseUrl, empty baseUrl, evaluateTimeoutMs >= 1000', () => {
+    expect(normalizeConfig({ ...base(), baseUrl: 'https://x.test:8443/app' }).baseUrl).toBe('https://x.test:8443/app');
+    expect(normalizeConfig({ ...base(), baseUrl: '' }).baseUrl).toBe('');
+    expect(normalizeConfig({ ...base(), evaluateTimeoutMs: 1000 }).evaluateTimeoutMs).toBe(1000);
+  });
+  it('page names are file-name safe: separators rejected, dots/dashes kept', () => {
+    const named = (name) => normalizeConfig({ pages: [{ name, path: '/' }] });
+    expect(() => named('a/b')).toThrow(/page name must match \[A-Za-z0-9._-]\+ \(used in file names\)/);
+    expect(() => named('a b')).toThrow(/page name must match/);
+    expect(() => named('a:b')).toThrow(/page name must match/);
+    expect(() => named('home.2-dark_1')).not.toThrow();
+  });
+  it('every declared key with a valid value passes (kills allow-list string mutants)', () => {
+    expect(() => normalizeConfig({
+      baseUrl: 'http://x', pages: [{ name: 'a', path: '/', viewports: [{ width: 120, height: 120 }], colorScheme: 'dark', reducedMotion: true, actions: [{ wait: 0 }], ignore: ['c'] }],
+      viewports: [{ width: 300, height: 300 }], colorScheme: 'no-preference', reducedMotion: false,
+      outDir: 'o', goldenDir: 'g', baseline: 'b', storageState: 's.json',
+      rules: { '*': 'off' }, ignoreRules: ['x'], ignoreConsole: ['a.*'], ignoreRequests: ['b'],
+      diff: { maxDiffRatio: 0.5, pixelThreshold: 0.5 }, concurrency: 2, budget: { lcpMs: 1, ttfbMs: 1, loadMs: 1, cls: 0.5 },
+      checkLinks: false, maxLinks: 5, settleMs: 0, actionTimeoutMs: 1000, idleTimeoutMs: 0, evaluateTimeoutMs: 2000,
+      axeTags: ['wcag2a'], minTapSize: 0, minFontSize: 8, checkOverlap: false, checkFocus: true,
+      deviceScaleFactor: 1, locale: 'en-US', channel: 'chrome', executablePath: 'chrome.exe', launchArgs: ['--no-sandbox'],
+    })).not.toThrow();
+  });
+  it('rejects wrong-typed values for every remaining knob', () => {
+    expect(() => normalizeConfig({ ...base(), idleTimeoutMs: -1 })).toThrow(new Error('config: idleTimeoutMs must be a non-negative integer'));
+    expect(() => normalizeConfig({ ...base(), axeTags: 'wcag2a' })).toThrow(new Error('config: axeTags must be an array of strings'));
+    expect(() => normalizeConfig({ ...base(), launchArgs: [1] })).toThrow(new Error('config: launchArgs must be an array of strings'));
+    expect(() => normalizeConfig({ ...base(), minTapSize: -1 })).toThrow(new Error('config: minTapSize must be a number >= 0 (0 disables)'));
+    expect(() => normalizeConfig({ ...base(), minFontSize: 0 })).toThrow(new Error('config: minFontSize must be a number > 0'));
+    expect(() => normalizeConfig({ ...base(), checkOverlap: 'yes' })).toThrow(new Error('config: checkOverlap must be a boolean'));
+    expect(() => normalizeConfig({ ...base(), checkFocus: 1 })).toThrow(new Error('config: checkFocus must be a boolean'));
+    expect(() => normalizeConfig({ ...base(), deviceScaleFactor: 0 })).toThrow(new Error('config: deviceScaleFactor must be a positive number'));
+    expect(() => normalizeConfig({ ...base(), locale: 5 })).toThrow(new Error('config: locale must be a string'));
+    expect(() => normalizeConfig({ ...base(), channel: false })).toThrow(new Error('config: channel must be a string'));
+    expect(() => normalizeConfig({ ...base(), executablePath: {} })).toThrow(new Error('config: executablePath must be a string'));
+    expect(() => normalizeConfig({ ...base(), goldenDir: ' ' })).toThrow(new Error('config: goldenDir must be a non-empty path string'));
+    expect(() => normalizeConfig({ ...base(), baseline: 0 })).toThrow(new Error('config: baseline must be a non-empty path string'));
+  });
+  it('accepts edge-valid values (0 disables, empty is not required here)', () => {
+    const ok = normalizeConfig({ ...base(), minTapSize: 0, minFontSize: 8, checkFocus: false, checkOverlap: true, deviceScaleFactor: 0.5, locale: 'ru-RU', idleTimeoutMs: 0, axeTags: [], launchArgs: [] });
+    expect(ok.minTapSize).toBe(0);
+    expect(ok.idleTimeoutMs).toBe(0);
+    expect(ok.checkOverlap).toBe(true);
+    expect(ok.launchArgs).toEqual([]);
+  });
+});
+
+describe('buildSarif', () => {
+  const mkRep = (over = {}) => ({
+    generatedAt: '2026-01-01T00:00:00.000Z', baseUrl: 'http://x', toolVersion: '9.9.9',
+    pages: [fakePage(over)],
+  });
+  const results = (pageOver) => buildSarif(mkRep(pageOver)).runs[0].results;
+  it('envelope is SARIF 2.1.0 and carries the tool version', () => {
+    const sarif = buildSarif(mkRep());
+    expect(sarif.$schema).toContain('sarif-2.1.0');
+    expect(sarif.version).toBe('2.1.0');
+    expect(sarif.runs).toHaveLength(1);
+    expect(sarif.runs[0].tool.driver).toMatchObject({ name: 'wtf-ui-audit', version: '9.9.9' });
+    expect(sarif.runs[0].results).toEqual([]);
+  });
+  it('kind/rule ids and warn -> warning level mapping', () => {
+    const rs = results({
+      axe: [{ id: 'color-contrast', impact: 'serious', nodes: ['p.a', 'div.b'], level: 'warn' }],
+      heuristics: [{ rule: 'bad-status', selector: '', detail: 'HTTP 404', level: 'error' }],
+      consoleErrors: [{ message: 'boom', level: 'error' }],
+    });
+    expect(rs.map((r) => [r.ruleId, r.level])).toEqual([
+      ['axe/color-contrast', 'warning'],
+      ['heur/bad-status', 'error'],
+      ['net/console', 'error'],
+    ]);
+    expect(rs[0].message.text).toBe('p.a ; div.b');
+    expect(rs[1].message.text).toBe('HTTP 404');
+  });
+  it('golden fail/size-mismatch gate as error results; ok does not; page error included', () => {
+    expect(results({ diff: { status: 'fail', ratio: 0.5 } }).map((r) => r.ruleId)).toEqual(['golden/diff']);
+    expect(results({ diff: { status: 'size-mismatch', ratio: 1 } })[0].message.text).toContain('size-mismatch');
+    expect(results({ diff: { status: 'ok', ratio: 0 } })).toEqual([]);
+    expect(results({ status: 'error', error: 'nav failed' })).toEqual([
+      expect.objectContaining({ ruleId: 'page-error', level: 'error', message: { text: 'nav failed' } }),
+    ]);
+  });
+  it('uri falls back to the page name when url is empty', () => {
+    const rs = results({ url: '', axe: [{ id: 'x1', impact: 'minor', nodes: ['n'], level: 'error' }] });
+    expect(rs[0].locations[0].physicalLocation.uri).toBe('v1');
+  });
+});
+
+describe('executor-validator sync (index.mjs reads exactly the validated command set)', () => {
+  const src = readFileSync(new URL('../index.mjs', import.meta.url), 'utf8');
+  const cmds = [...src.matchAll(/'([A-Za-z]+)' in a\b/g)].map((m) => m[1]);
+  it('every command key the executor reads is in ACTION_CMDS', () => {
+    expect(cmds.length).toBe(ACTION_CMDS.size);
+    for (const c of cmds) expect(ACTION_CMDS.has(c)).toBe(true);
+  });
+  it('every validated command is actually executed', () => {
+    for (const c of ACTION_CMDS) expect(cmds).toContain(c);
+  });
+});
+
+describe('mutant killers: fifth layer (validator exactness, sarif/html strings)', () => {
+  const base = () => ({ pages: [{ name: 'a', path: '/' }] });
+  const mk = (over) => ({ generatedAt: '2026-01-01T00:00:00.000Z', baseUrl: 'http://b', toolVersion: '9.9.9', pages: [fakePage(over)] });
+  const sarifResults = (over) => buildSarif(mk(over)).runs[0].results;
+  it('baseUrl scheme regex stays anchored and case-insensitive', () => {
+    expect(() => normalizeConfig({ ...base(), baseUrl: 'myhttp://x' })).toThrow(new Error('config: baseUrl must be an http(s) URL, got "myhttp://x"'));
+    expect(() => normalizeConfig({ ...base(), baseUrl: 'HTTPS://x' })).not.toThrow();
+  });
+  it('knob type validators reject strings that coerce past range checks', () => {
+    expect(() => normalizeConfig({ ...base(), axeTags: [1] })).toThrow(new Error('config: axeTags must be an array of strings'));
+    expect(() => normalizeConfig({ ...base(), minTapSize: '24' })).toThrow(new Error('config: minTapSize must be a number >= 0 (0 disables)'));
+    expect(() => normalizeConfig({ ...base(), minFontSize: '12' })).toThrow(new Error('config: minFontSize must be a number > 0'));
+    expect(() => normalizeConfig({ ...base(), deviceScaleFactor: '1' })).toThrow(new Error('config: deviceScaleFactor must be a positive number'));
+  });
+  it('sarif: exact golden message, error-without-text, detailless heuristics, full driver', () => {
+    const gr = sarifResults({ diff: { status: 'fail', ratio: 0.5 } })[0];
+    expect(gr.message.text).toBe('diff fail ratio=0.5');
+    expect(gr.level).toBe('error');
+    expect(sarifResults({ status: 'error', error: undefined })).toEqual([
+      expect.objectContaining({ ruleId: 'page-error', message: { text: '' } }),
+    ]);
+    expect(sarifResults({ heuristics: [{ rule: 'tiny-font', selector: '#t', level: 'error' }] })[0].message.text).toBe('#t');
+    expect(buildSarif(mk({})).runs[0].tool.driver).toEqual({
+      name: 'wtf-ui-audit', version: '9.9.9', informationUri: 'https://github.com/wtfsoftware/wtf-ui-audit',
+    });
+  });
+  it('html: diff link exact per status, none on clean page, sparse perf renders dashes', () => {
+    const fail = buildHtmlReport(mk({ name: 'f', diff: { status: 'fail', ratio: 0.2 } }));
+    expect(fail).toContain('f.diff.png');
+    expect(fail).toContain('>diff overlay</a>');
+    const sm = buildHtmlReport(mk({ name: 's', diff: { status: 'size-mismatch', ratio: 1 } }));
+    expect(sm).toContain('s.diff.png');
+    expect(sm).toContain('>golden vs current</a>');
+    expect(buildHtmlReport(mk({ name: 'c', diff: { status: 'ok', ratio: 0 } }))).not.toContain('diff.png');
+    expect(buildHtmlReport(mk({ name: 'p', perf: {} }))).toContain('lcp=-ms ttfb=-ms load=-ms cls=-');
   });
 });

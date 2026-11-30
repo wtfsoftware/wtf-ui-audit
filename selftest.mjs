@@ -150,7 +150,7 @@ check(rbogus.status === 2 && /unknown flag/.test(rbogus.stderr), 'unknown flag r
 // ---- version visibility: --version flag + toolVersion stamped in report.json ----
 const pkgVer = JSON.parse(fs.readFileSync(path.join(here, 'package.json'), 'utf8')).version;
 const rv = await run(b1Cfg, ['--version']);
-check(rv.status === 0 && rv.stdout.trim() === `ui-audit ${pkgVer}`, `--version prints ${pkgVer} (exit ${rv.status})`);
+check(rv.status === 0 && rv.stdout.trim() === `wtf-ui-audit ${pkgVer}`, `--version prints ${pkgVer} (exit ${rv.status})`);
 check(rep3.toolVersion === pkgVer, 'report.json records toolVersion');
 check(/BROWSER \S+/.test(r1.stdout), 'run reports which browser it launched');
 
@@ -285,7 +285,7 @@ check(rConc.status === 1 && /TOTAL pages=3/.test(rConc.stdout), 'concurrency 3 r
 // ---- GitHub annotations ----
 const ghCfg = mkCfg('gh', { baseUrl: base, viewport: vp, goldenDir: 'g-goldens', outDir: 'g-out', pages: [badDef], rules: { '*': 'warn', 'small-target': 'error' } });
 const rGh = await run(ghCfg, [], { GITHUB_ACTIONS: 'true' });
-check(rGh.stdout.includes('::error title=ui-audit') && rGh.stdout.includes('[small-target]'), 'GITHUB_ACTIONS emits annotations for error findings only');
+check(rGh.stdout.includes('::error title=wtf-ui-audit') && rGh.stdout.includes('[small-target]'), 'GITHUB_ACTIONS emits annotations for error findings only');
 
 // ---- zero-config: bare URL, no config file ----
 const zcDir = path.join(tmp, 'zero');
@@ -420,6 +420,76 @@ check(
   rCapNoCfg.status === 0 && fs.existsSync(noCfgState) && fs.readFileSync(noCfgState, 'utf8').includes('ua-token'),
   `--capture-login needs no config file when given a full URL (exit ${rCapNoCfg.status}) ${rCapNoCfg.stderr.slice(0, 100)}`,
 );
+
+// ---- honesty: 4xx subresources become net findings (no console event in Chromium) ----
+const netCfg = mkCfg('net', {
+  baseUrl: base, viewport: vp, goldenDir: 'net-goldens', outDir: 'net-out',
+  pages: [{ name: 'net404', path: '/net404.html' }],
+});
+const rNet = await run(netCfg);
+const netPage = readReport('net-out').pages[0];
+check(
+  rNet.status === 1 && (netPage.consoleErrors ?? []).some((c) => c.message.includes('/missing-image.png') && c.message.endsWith('HTTP 404')),
+  `subresource 404 becomes a net finding (exit ${rNet.status}) ${JSON.stringify(netPage.consoleErrors)}`,
+);
+check(!(netPage.consoleErrors ?? []).some((c) => /favicon/.test(c.message)), 'favicon noise never enters findings');
+
+// ---- shadow DOM: heuristics pierce open shadow roots ----
+const shCfg = mkCfg('sh', { baseUrl: base, viewport: vp, goldenDir: 'sh-goldens', outDir: 'sh-out', pages: [{ name: 'shadow', path: '/shadow.html' }] });
+const rSh = await run(shCfg);
+const shPage = readReport('sh-out').pages[0];
+check(
+  rSh.status === 1 && (shPage.heuristics ?? []).some((h) => h.rule === 'tiny-font' && h.text.includes('Tiny text inside an open shadow root')),
+  `tiny font inside a shadow root is found (exit ${rSh.status}) ${JSON.stringify(shPage.heuristics)}`,
+);
+
+// ---- --fail-on: only the selected kinds gate the exit code ----
+const rFOOff = await run(netCfg, ['--fail-on', 'axe']);
+check(rFOOff.status === 0 && /new=0/.test(rFOOff.stdout), `--fail-on axe ignores net findings (got ${rFOOff.status}) ${rFOOff.stdout.match(/TOTAL.*/)?.[0]}`);
+const rFOOn = await run(netCfg, ['--fail-on', 'net']);
+check(rFOOn.status === 1, `--fail-on net gates the same run (got ${rFOOn.status})`);
+const rFOBad = await run(netCfg, ['--fail-on', 'nope']);
+check(rFOBad.status === 2 && /unknown category "nope"/.test(rFOBad.stderr), `--fail-on unknown category exits 2 (got ${rFOBad.status})`);
+const foCfg = mkCfg('fo', { baseUrl: base, viewport: vp, goldenDir: 'fo-goldens', outDir: 'fo-out', pages: [{ name: 'dead', path: 'http://127.0.0.1:9/' }] });
+check((await run(foCfg, ['--fail-on', 'golden'])).status === 0, '--fail-on golden ignores a page-error run');
+check((await run(foCfg, ['--fail-on', 'page'])).status === 1, '--fail-on page gates a page-error run');
+
+// ---- SARIF is written next to junit under GITHUB_ACTIONS ----
+await run(netCfg, [], { GITHUB_ACTIONS: '1' });
+const sarif = JSON.parse(fs.readFileSync(path.join(tmp, 'net-out', 'report.sarif.json'), 'utf8'));
+check(
+  sarif.version === '2.1.0' && sarif.runs[0].tool.driver.name === 'wtf-ui-audit' &&
+    sarif.runs[0].results.some((x) => x.ruleId === 'net/console' && x.message.text.includes('missing-image.png')),
+  'GITHUB_ACTIONS run writes report.sarif.json carrying the findings',
+);
+
+// ---- size-mismatch: same variant key, wrong-size golden file on disk ----
+// goldens are keyed by variant, so a mismatch arises when the committed file
+// no longer matches the run size (a resized config on the same machine/OS)
+fs.copyFileSync(path.join(tmp, 'vp-goldens', `good@400x400-light.${osT}.png`), path.join(tmp, 'net-goldens', `net404@800x600-light.${osT}.png`));
+const rSM = await run(netCfg);
+const smPage = readReport('net-out').pages[0];
+check(smPage.diff.status === 'size-mismatch', `golden of a different pixel size flags size-mismatch (got ${smPage.diff.status})`);
+check(fs.existsSync(path.join(tmp, 'net-out', 'net404@800x600-light.diff.png')), 'size-mismatch writes a side-by-side diff image');
+
+// ---- D1 red proof: --update-baseline pins error findings only ----
+const d1Cfg = mkCfg('d1', {
+  baseUrl: base, viewport: vp, baseline: 'd1-base.json', goldenDir: 'd1-goldens', outDir: 'd1-out',
+  pages: [badDef], rules: { '*': 'warn' },
+});
+const rD1 = await run(d1Cfg, ['--update-baseline']);
+const d1Bl = JSON.parse(fs.readFileSync(path.join(tmp, 'd1-base.json'), 'utf8'));
+check(rD1.status === 0 && Object.keys(d1Bl.entries).length === 0, `warn-only findings pin zero baseline entries (got ${JSON.stringify(d1Bl.entries)})`);
+const rD1b = await run(d1Cfg);
+check(rD1b.status === 0 && !/fixed=[1-9]/.test(rD1b.stdout), `warn findings still present never report as fixed (got ${rD1b.stdout.match(/fixed=\d+/g)})`);
+
+// ---- --capture-login refuses non-interactive stdin instead of saving an empty state ----
+const rCapClosed = await run(netCfg, ['--capture-login', `${base}/login.html`, '--headless']);
+check(
+  rCapClosed.status === 2 && /needs Enter on interactive stdin/.test(rCapClosed.stderr),
+  `closed stdin during capture is a tool error, not a silent empty state (exit ${rCapClosed.status}) ${rCapClosed.stderr.slice(0, 150)}`,
+);
+check(!fs.existsSync(path.join(tmp, '.ui-audit-auth.json')), 'refused capture writes no state file');
 
 server.close();
 console.log(failed === 0 ? 'SELFTEST OK' : `SELFTEST FAILED count=${failed}`);

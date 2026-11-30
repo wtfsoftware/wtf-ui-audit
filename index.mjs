@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// ui-audit — headless UI quality gate: axe-core WCAG, layout heuristics,
+// wtf-ui-audit — headless UI quality gate: axe-core WCAG, layout heuristics,
 // golden-screenshot diff, HTTP-status/perf checks, severity levels and a
 // baseline ratchet. Point it at any local web UI (SPA behind nav clicks,
 // static files via file://, or a command it starts itself with --serve).
@@ -17,8 +17,8 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   parseArgs, USAGE, normalizeConfig, variantKey, goldenName, baselineKey,
-  applyBaseline, buildBaseline, resolveSeverity, buildJUnit, buildHtmlReport, ghLines,
-  extractLinks, scaffoldConfig,
+  applyBaseline, buildBaseline, resolveSeverity, buildJUnit, buildHtmlReport, buildSarif, ghLines,
+  extractLinks, scaffoldConfig, parseFailOn,
 } from './lib.mjs';
 
 const require = createRequire(import.meta.url);
@@ -56,6 +56,32 @@ function killTree(child) {
   }
 }
 
+// A page.evaluate that hangs (infinite rAF loop, dead renderer) would park a
+// pool worker forever; reject instead so the variant is recorded as an error.
+function withTimeout(promise, ms, label) {
+  let timer;
+  return Promise.race([
+    promise.finally(() => clearTimeout(timer)),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    }),
+  ]);
+}
+
+// Ctrl-C must not leave a detached --serve process group holding the port
+// (killTree normally runs only in the finally block a signal skips). The
+// let-bindings are declared here (before registration) so the handler never
+// hits a TDZ error when a signal arrives during early top-level awaits.
+let browser = null;
+let server = null;
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, async () => {
+    killTree(server);
+    await Promise.race([browser?.close().catch(() => {}), new Promise((r) => setTimeout(r, 3000))]);
+    process.exit(130);
+  });
+}
+
 // Runs in the page: pure-DOM layout heuristics axe cannot see.
 function collectHeuristics({ minTapSize, minFontSize, checkOverlap, checkFocus }) {
   const vis = (el) => {
@@ -71,11 +97,32 @@ function collectHeuristics({ minTapSize, minFontSize, checkOverlap, checkFocus }
     return s;
   };
   const txt = (el) => (el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+  // Pierce open shadow roots: 'body *' misses everything inside a web component,
+  // so lit/stencil apps read silently green for tiny-font/clipped/small-target.
+  const allEls = (sel) => {
+    const els = [];
+    const walk = (root) => {
+      for (const el of root.querySelectorAll(sel)) {
+        els.push(el);
+        if (el.shadowRoot) walk(el.shadowRoot);
+      }
+    };
+    walk(document.body || document.documentElement);
+    return els;
+  };
+  // elementsFromPoint returns the composed chain: a shadow host is "related" to
+  // the nodes inside its root even though light-DOM contains() says otherwise
+  const hostOf = (el) => (el.getRootNode() instanceof ShadowRoot ? el.getRootNode().host : null);
+  const composedRelated = (a, b) => {
+    for (let x = b; x; x = hostOf(x)) if (x === a || a.contains(x)) return true;
+    for (let x = a; x; x = hostOf(x)) if (x === b || b.contains(x)) return true;
+    return false;
+  };
   const out = [];
   const de = document.documentElement;
   if (de.scrollWidth > window.innerWidth + 1) {
     const offenders = [];
-    for (const el of document.querySelectorAll('body *')) {
+    for (const el of allEls('*')) {
       if (el.closest('svg') || !vis(el)) continue;
       if (el.getBoundingClientRect().right > window.innerWidth + 1) {
         offenders.push(css(el));
@@ -84,7 +131,7 @@ function collectHeuristics({ minTapSize, minFontSize, checkOverlap, checkFocus }
     }
     out.push({ rule: 'page-overflow-x', selector: 'body', text: '', detail: `scrollWidth=${de.scrollWidth} viewport=${window.innerWidth} offenders=${offenders.join(',')}` });
   }
-  for (const el of document.querySelectorAll('body *')) {
+  for (const el of allEls('*')) {
     if (el.closest('svg') || !vis(el)) continue;
     const cs = getComputedStyle(el);
     // sr-only-паттерн: элемент намеренно схлопнут в 1px clip-объектом -
@@ -115,7 +162,7 @@ function collectHeuristics({ minTapSize, minFontSize, checkOverlap, checkFocus }
       if (r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth) {
         const stack = document.elementsFromPoint(Math.min(r.x + r.width / 2, window.innerWidth - 1), Math.min(r.y + r.height / 2, window.innerHeight - 1));
         const top = stack[0];
-        if (top && top !== el && !el.contains(top) && !top.contains(el)) {
+        if (top && !composedRelated(el, top)) {
           out.push({ rule: 'text-overlap', selector: css(el), text: txt(el), detail: `covered by ${css(top)}` });
         }
       }
@@ -124,7 +171,7 @@ function collectHeuristics({ minTapSize, minFontSize, checkOverlap, checkFocus }
   const targetSel = 'a[href],button,input,select,textarea,summary,[role="button"],[role="link"],[role="checkbox"],[role="tab"],[tabindex]:not([tabindex="-1"])';
   if (minTapSize > 0) {
     const targets = [];
-    for (const el of document.querySelectorAll(targetSel)) {
+    for (const el of allEls(targetSel)) {
       if (el.disabled || !vis(el)) continue;
       if (el.tagName === 'INPUT' && el.type === 'hidden') continue;
       if (el.tagName === 'A' && getComputedStyle(el).display === 'inline') continue; // WCAG 2.2 inline exception
@@ -158,7 +205,7 @@ function collectHeuristics({ minTapSize, minFontSize, checkOverlap, checkFocus }
   if (checkFocus) {
     const prev = document.activeElement;
     let n = 0;
-    for (const el of document.querySelectorAll(targetSel)) {
+    for (const el of allEls(targetSel)) {
       if (n++ >= 150) break;
       if (el.disabled || el.closest('svg') || !vis(el)) continue;
       try {
@@ -246,7 +293,7 @@ let args;
 try {
   args = parseArgs(process.argv.slice(2));
   if (args.version) {
-    console.log(`ui-audit ${VERSION}`);
+    console.log(`wtf-ui-audit ${VERSION}`);
     process.exit(0);
   }
   if (args.help) {
@@ -266,7 +313,7 @@ try {
       /* no package.json: scaffold on framework defaults */
     }
     fs.writeFileSync(target, `${JSON.stringify(scaffoldConfig(pkg), null, 2)}\n`);
-    console.log(`INIT wrote ${ascii(target)} - start your dev server, then run: ui-audit`);
+    console.log(`INIT wrote ${ascii(target)} - start your dev server, then run: wtf-ui-audit`);
     process.exit(0);
   }
 } catch (e) {
@@ -300,11 +347,26 @@ if (fs.existsSync(cfgPath)) {
 } else {
   console.error(
     `TOOL ERROR no ui-audit.config.json in ${ascii(path.dirname(cfgPath))} and no URL given; ` +
-      'try "ui-audit http://localhost:5173" or "ui-audit --init"',
+      'try "wtf-ui-audit http://localhost:5173" or "wtf-ui-audit --init"',
   );
   process.exit(2);
 }
 const cfgDir = path.dirname(cfgPath);
+let failKinds = null;
+if (args['fail-on'] !== undefined) {
+  try {
+    failKinds = parseFailOn(args['fail-on']);
+  } catch (e) {
+    console.error(`TOOL ERROR ${ascii(e.message)}`);
+    process.exit(2);
+  }
+}
+if (args.validate) {
+  // config-as-contract check without starting a browser
+  const variantCount = buildVariants(cfg.pages, cfg).length;
+  console.log(`VALIDATE ok ${ascii(cfgPath)} - ${cfg.pages.length} page(s), ${variantCount} variant(s); no browser started`);
+  process.exit(0);
+}
 const outDir = path.resolve(cfgDir, args.out ?? cfg.outDir ?? 'ui-audit-report');
 const goldenDir = path.resolve(cfgDir, cfg.goldenDir ?? 'goldens');
 const baseUrl = cliUrl ?? cfg.baseUrl ?? '';
@@ -321,13 +383,12 @@ if (args.captureLogin) {
     process.exit(2);
   }
   let capBrowser = null;
-  let capServer = null;
   let capCode = 0;
   try {
     // same contract as the audit flow: --serve starts the app and we wait for it
     if (args.serve) {
-      capServer = spawn(String(args.serve), { shell: true, cwd: cfgDir, stdio: 'ignore', windowsHide: true, detached: process.platform !== 'win32' });
-      await waitForUrl(new URL(target).origin, capServer);
+      server = spawn(String(args.serve), { shell: true, cwd: cfgDir, stdio: 'ignore', windowsHide: true, detached: process.platform !== 'win32' });
+      await waitForUrl(new URL(target).origin, server);
     }
     const launched = await launchBrowser({ headless: !!args.headless });
     capBrowser = launched.browser;
@@ -335,11 +396,18 @@ if (args.captureLogin) {
     const capPage = await ctx.newPage();
     await capPage.goto(target, { waitUntil: 'load', timeout: 60000 });
     console.log(`AUTH ${launched.name} open at ${ascii(target)} - log in, then press Enter here`);
-    await new Promise((ok) => {
+    // explicit Enter only: 'close' without a line (stdin closed / non-interactive)
+    // used to "successfully" save an empty state — that is a tool error now
+    const confirmed = await new Promise((ok) => {
       const rl = createInterface({ input: process.stdin });
-      rl.once('line', ok);
-      rl.once('close', ok);
+      let got = false;
+      rl.once('line', () => {
+        got = true;
+        ok(true);
+      });
+      rl.once('close', () => ok(got));
     });
+    if (!confirmed) throw new Error('--capture-login needs Enter on interactive stdin: stdin closed before confirmation, refusing to save an unconfirmed state');
     fs.mkdirSync(path.dirname(authPath), { recursive: true });
     await ctx.storageState({ path: authPath });
     console.log(`AUTH saved ${ascii(authPath)}${cfg.storageState ? '' : ' - set "storageState" in the config to use it'}`);
@@ -348,7 +416,7 @@ if (args.captureLogin) {
     capCode = 2;
   } finally {
     if (capBrowser) await capBrowser.close().catch(() => {});
-    killTree(capServer);
+    killTree(server);
   }
   process.exit(capCode);
 }
@@ -356,7 +424,7 @@ if (args.captureLogin) {
 // Explicit config storageState is mandatory; the default file name is used only
 // when it exists, so anonymous audits stay untouched.
 if (cfg.storageState && !fs.existsSync(authPath)) {
-  console.error(`TOOL ERROR storageState file not found: ${ascii(authPath)} - create it with "ui-audit --capture-login /login"`);
+  console.error(`TOOL ERROR storageState file not found: ${ascii(authPath)} - create it with "wtf-ui-audit --capture-login /login"`);
   process.exit(2);
 }
 const authFile = fs.existsSync(authPath) ? authPath : null;
@@ -385,8 +453,7 @@ const minFontSize = cfg.minFontSize ?? 12;
 const checkOverlap = cfg.checkOverlap ?? false;
 const checkFocus = cfg.checkFocus ?? true;
 
-let browser = null;
-let server = null;
+// (browser/server are declared next to the signal handlers, before any await)
 let exitCode = 0;
 const report = {
   toolVersion: VERSION,
@@ -407,6 +474,7 @@ async function runVariant(v) {
   const lines = [];
   const contextErrs = [];
   const reqFail = [];
+  const resFail = [];
   let context = null;
   let page = null;
   try {
@@ -460,6 +528,16 @@ async function runVariant(v) {
         if (/favicon\./i.test(u) || cfg.ignoreRequestsRe.some((re) => re.test(u))) return;
         reqFail.push(`${u} ${r.failure()?.errorText ?? ''}`);
       });
+      // 4xx/5xx subresources (missing image/font/script) are otherwise invisible:
+      // they fire neither console nor requestfailed events in Chromium
+      page.on('response', (r) => {
+        const s = r.status();
+        if (s < 400) return;
+        const u = r.url();
+        // the navigation response itself is already a bad-status finding
+        if (r.request().resourceType() === 'document' || /favicon\./i.test(u) || cfg.ignoreRequestsRe.some((re) => re.test(u))) return;
+        resFail.push(`${u} -> HTTP ${s}`);
+      });
       const url = baseUrl ? new URL(v.page.path ?? '/', baseUrl).href : pathToFileURL(path.resolve(cfgDir, v.page.path)).href;
       entry.url = url;
       const resp = await page.goto(url, { waitUntil: 'load' });
@@ -476,7 +554,12 @@ async function runVariant(v) {
         await Promise.all([...document.images].filter((i) => !i.complete).map((i) => i.decode().catch(() => {})));
       });
       await page.addScriptTag({ path: AXE_PATH });
-      const axeRes = await page.evaluate(async (tags) => window.axe.run(document, { runOnly: { type: 'tag', values: tags } }), axeTags);
+      const evMs = cfg.evaluateTimeoutMs ?? 30000;
+      const axeRes = await withTimeout(
+        page.evaluate(async (tags) => window.axe.run(document, { runOnly: { type: 'tag', values: tags } }), axeTags),
+        evMs,
+        'axe.run',
+      );
       entry.axe = axeRes.violations.map((v) => ({
         id: v.id,
         impact: v.impact ?? 'unknown',
@@ -486,16 +569,36 @@ async function runVariant(v) {
       // Tab once so the browser marks keyboard modality: without it
       // :focus-visible never matches after programmatic focus().
       if (checkFocus) await page.keyboard.press('Tab').catch(() => {});
-      const heur = await page.evaluate(collectHeuristics, { minTapSize, minFontSize, checkOverlap, checkFocus });
+      // audit every frame, not just the main document: iframe content carries real
+      // findings too; gone/cross-origin frames may throw and are skipped
+      const heur = [];
+      for (const f of page.frames()) {
+        const isMain = f === page.mainFrame();
+        let fh;
+        try {
+          fh = await withTimeout(f.evaluate(collectHeuristics, { minTapSize, minFontSize, checkOverlap, checkFocus }), evMs, `collectHeuristics ${isMain ? '(main)' : `(${f.url()})`}`);
+        } catch (e) {
+          if (isMain) throw e;
+          continue;
+        }
+        if (!isMain) for (const h of fh) h.detail = `${h.detail} [iframe ${f.url()}]`;
+        heur.push(...fh);
+      }
       // clear focus again so no focus ring lands in the golden screenshot
       if (checkFocus) await page.evaluate(() => document.activeElement?.blur?.());
-      const perf = await page.evaluate(() => {
-        const n = performance.getEntriesByType('navigation')[0];
-        const r = (x) => (Number.isFinite(x) && x > 0 ? Math.round(x) : 0);
-        const shifts = (window.__uaShifts ?? []).filter((s) => !s.i);
-        const cls = shifts.reduce((a, s) => a + s.v, 0);
-        return { lcp: r(window.__uaLcp ?? 0), ttfb: n ? r(n.responseStart - (n.requestStart || n.fetchStart)) : 0, loadMs: n ? r(n.loadEventEnd - n.startTime) : 0, cls: Number.isFinite(cls) ? Number(cls.toFixed(4)) : 0, seen: (window.__uaShifts ?? []).length > 0 };
-      });
+      const perf = await withTimeout(
+        page.evaluate(() => {
+          const n = performance.getEntriesByType('navigation')[0];
+          // null = no entry, 0..n = measurement: a missing metric must never read as
+          // an instant 0 ms that passes any budget (same honesty rule as CLS)
+          const pos = (x) => (Number.isFinite(x) && x > 0 ? Math.round(x) : null);
+          const shifts = (window.__uaShifts ?? []).filter((s) => !s.i);
+          const cls = shifts.reduce((a, s) => a + s.v, 0);
+          return { lcp: pos(window.__uaLcp ?? 0), ttfb: n ? pos(n.responseStart - (n.requestStart || n.fetchStart)) : null, loadMs: n ? pos(n.loadEventEnd - n.startTime) : null, cls: Number.isFinite(cls) ? Number(cls.toFixed(4)) : 0, seen: (window.__uaShifts ?? []).length > 0 };
+        }),
+        evMs,
+        'perf read',
+      );
       // Some Chrome builds flush layout-shift delivery only when a later shift wakes the
       // engine (verified: 158 stable/Windows delivered nothing to any observer). Force a
       // known shift; if the engine still reports nothing, cls is null (unmeasurable) —
@@ -522,7 +625,15 @@ async function runVariant(v) {
           const b = cfg.budget[key];
           if (b == null) continue;
           if (value == null)
-            heur.push({ rule: 'perf-budget', selector: '', text: '', detail: `${key} unmeasurable: the launched browser reported no layout-shift entries even for a forced canary shift` });
+            heur.push({
+              rule: 'perf-budget',
+              selector: '',
+              text: '',
+              detail:
+                key === 'cls'
+                  ? 'cls unmeasurable: the launched browser reported no layout-shift entries even for a forced canary shift'
+                  : `${key} unmeasurable: the browser reported no ${key} value - a missing metric must not silently pass its budget`,
+            });
           else if (value > b) heur.push({ rule: 'perf-budget', selector: '', text: '', detail: `${key}=${value}${unit(key)} budget=${b}${unit(key)}` });
         }
       }
@@ -530,11 +641,14 @@ async function runVariant(v) {
       if (cfg.checkLinks) {
         // Node-side GETs (no browser, no CORS): same-origin only, so an offline
         // run never touches the internet; SPA hash routes collapse to base and drop out.
+        // Cookies from the (possibly authenticated) context ride along, otherwise
+        // every protected route reads as 401/fake-login on an auth app.
         const hrefs = await page.evaluate(() => [...document.querySelectorAll('a[href]')].map((a) => a.href));
+        const cookieHeader = (await context.cookies()).map((c) => `${c.name}=${c.value}`).join('; ');
         const dead = [];
         await pool(extractLinks(page.url(), hrefs, cfg.maxLinks), 6, async (t) => {
           try {
-            const resp = await fetch(t, { signal: AbortSignal.timeout(8000) });
+            const resp = await fetch(t, { signal: AbortSignal.timeout(8000), headers: cookieHeader ? { cookie: cookieHeader } : undefined });
             if (resp.status >= 400) dead.push({ rule: 'broken-link', selector: '', text: '', detail: `${t} -> HTTP ${resp.status}` });
             resp.body?.cancel().catch(() => {});
           } catch (e) {
@@ -562,6 +676,19 @@ async function runVariant(v) {
         const gold = PNG.sync.read(fs.readFileSync(goldenPath));
         if (gold.width !== cur.width || gold.height !== cur.height) {
           entry.diff = { status: 'size-mismatch', ratio: 1 };
+          // pixelmatch needs equal sizes; a side-by-side golden|current is the
+          // triage image for the resize case (diagnostic only: failure must not
+          // mask the gate verdict)
+          try {
+            const gap = 8;
+            const both = new PNG({ width: gold.width + gap + cur.width, height: Math.max(gold.height, cur.height) });
+            both.data.fill(255);
+            PNG.bitblt(gold, both, 0, 0, gold.width, gold.height, 0, 0);
+            PNG.bitblt(cur, both, 0, 0, cur.width, cur.height, gold.width + gap, 0);
+            fs.writeFileSync(path.join(outDir, `${v.key}.diff.png`), PNG.sync.write(both));
+          } catch {
+            /* oversized composite: the size-mismatch status alone still gates */
+          }
         } else {
           paintRects(cur, rects);
           paintRects(gold, rects);
@@ -593,12 +720,13 @@ async function runVariant(v) {
   }
 
   // net errors become findings after dedupe
-  entry.consoleErrors = [...new Set([...contextErrs, ...reqFail])].map((message) => ({ message, level: sev('net') }));
+  entry.consoleErrors = [...new Set([...contextErrs, ...reqFail, ...resFail])].map((message) => ({ message, level: sev('net') }));
   const isErr = (f) => f.level === 'error';
-  const errCount = entry.axe.filter(isErr).length + entry.heuristics.filter(isErr).length + entry.consoleErrors.filter(isErr).length;
   const warnCount = entry.axe.filter((f) => f.level === 'warn').length + entry.heuristics.filter((f) => f.level === 'warn').length + entry.consoleErrors.filter((f) => f.level === 'warn').length;
   entry.offCount = entry.axe.filter((f) => f.level === 'off').length + entry.heuristics.filter((f) => f.level === 'off').length + entry.consoleErrors.filter((f) => f.level === 'off').length;
-  entry.newFindings = errCount;
+  // new findings counted per kind (baseline keys are `vkey|kind|rule`; page names
+  // are [A-Za-z0-9._-]-checked so the split position is unambiguous)
+  let newByKind = { axe: entry.axe.filter(isErr).length, heur: entry.heuristics.filter(isErr).length, net: entry.consoleErrors.filter(isErr).length };
   if (baselineEntries) {
     const keys = [
       ...entry.axe.filter(isErr).map((x) => baselineKey(v.key, 'axe', x.id)),
@@ -606,10 +734,13 @@ async function runVariant(v) {
       ...entry.consoleErrors.filter(isErr).map((x) => baselineKey(v.key, 'net', x.message)),
     ];
     const applied = applyBaseline(baselineEntries, keys);
-    entry.newFindings = applied.newFindings.length;
+    newByKind = { axe: 0, heur: 0, net: 0 };
+    for (const k of applied.newFindings) newByKind[k.split('|')[1]]++;
     entry.baselineFixed = applied.fixed;
   }
-  if (args.updateBaseline) entry.newFindings = 0;
+  // --fail-on picks which kinds actually gate; newFindings reports the gated number
+  const kindOn = (k) => !failKinds || failKinds.has(k);
+  entry.newFindings = args.updateBaseline ? 0 : ['axe', 'heur', 'net'].reduce((n, k) => n + (kindOn(k) ? newByKind[k] : 0), 0);
 
   // drop 'off' findings from the report: configured away, invisible everywhere
   entry.axe = entry.axe.filter((f) => f.level !== 'off');
@@ -617,7 +748,7 @@ async function runVariant(v) {
   entry.consoleErrors = entry.consoleErrors.filter((f) => f.level !== 'off');
 
   const diffBad = entry.diff.status === 'fail' || entry.diff.status === 'size-mismatch';
-  const fail = entry.status === 'error' || diffBad || entry.newFindings > 0;
+  const fail = (entry.status === 'error' && kindOn('page')) || (diffBad && kindOn('golden')) || entry.newFindings > 0;
   exitCode = exitCode || (fail ? 1 : 0);
   report.pages.push(entry);
   lines.push(
@@ -689,11 +820,14 @@ try {
 report.pages.sort((a, b) => a.name.localeCompare(b.name));
 
 if (args.updateBaseline) {
+  // error-severity only: warn findings pinning the baseline would count as
+  // permanently "fixed" while they are still there (the ratchet reads error keys)
+  const isError = (x) => x.level === 'error';
   const keys = [];
   for (const p of report.pages) {
-    keys.push(...p.axe.map((x) => baselineKey(p.name, 'axe', x.id)));
-    keys.push(...p.heuristics.map((x) => baselineKey(p.name, 'heur', x.rule)));
-    keys.push(...p.consoleErrors.map((x) => baselineKey(p.name, 'net', x.message)));
+    keys.push(...p.axe.filter(isError).map((x) => baselineKey(p.name, 'axe', x.id)));
+    keys.push(...p.heuristics.filter(isError).map((x) => baselineKey(p.name, 'heur', x.rule)));
+    keys.push(...p.consoleErrors.filter(isError).map((x) => baselineKey(p.name, 'net', x.message)));
   }
   fs.writeFileSync(baselinePath, JSON.stringify(buildBaseline(keys), null, 2));
   console.log(`BASELINE updated ${Object.keys(buildBaseline(keys).entries).length} entries -> ${ascii(path.relative(process.cwd(), baselinePath) || baselinePath)}`);
@@ -703,6 +837,8 @@ fs.writeFileSync(path.join(outDir, 'report.json'), JSON.stringify(report, null, 
 fs.writeFileSync(path.join(outDir, 'report.html'), buildHtmlReport(report));
 fs.writeFileSync(path.join(outDir, 'report.junit.xml'), buildJUnit(report));
 if (process.env.GITHUB_ACTIONS) {
+  // SARIF only where it is consumed: the code-scanning tab (local runs keep report.json)
+  fs.writeFileSync(path.join(outDir, 'report.sarif.json'), JSON.stringify(buildSarif(report), null, 2));
   const ann = ghLines(report);
   if (ann.length) console.log(ann.join('\n'));
 }

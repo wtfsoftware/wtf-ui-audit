@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>net404 fixture</title>
+    <style>
+      body { font-family: Arial, sans-serif; margin: 0; background: #fff; color: #111; }
+      main { padding: 24px; max-width: 720px; }
+      img { width: 64px; height: 64px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Subresource status</h1>
+      <p>A missing image below answers HTTP 404 without firing any console event.</p>
+      <img src="/missing-image.png" alt="placeholder that answers 404" />
+    </main>
+  </body>
+</html>

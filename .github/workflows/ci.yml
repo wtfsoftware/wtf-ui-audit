@@ -6,9 +6,11 @@ on:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest]
         node: [20, 22]
     steps:
       - uses: actions/checkout@v4
@@ -18,5 +20,20 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run test:unit
-      # ubuntu runners ship Chrome; browser auto-detection picks it up (no install step)
+      # ubuntu and windows runners ship Chrome; auto-detection picks it up (no install step).
+      # Windows is the primary dogfood platform: ASCII console output and killTree
+      # behavior differ per OS, so the self-test must be green there too.
       - run: npm test
+
+  mutate:
+    # mutation gate on lib.mjs: a suite that survives flipped comparisons is
+    # not a gate; scoped in stryker.config.mjs, runs once (no matrix needed)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run mutate
