@@ -211,6 +211,22 @@ argos-ci.com/docs+self-hosting оговорка, pricing Hobby/Pro.
 3. Атомарная запись baseline/отчётов + капы target-проверок + tiny-пакет (S, одним коммитом).
 4. Kind `perf` в `--fail-on` и coverage-шаги index.mjs — по явным решениям (public contract / M).
 
+### Ревью v0.7.1 — четвёртый проход (2026-11-30): слепые зоны iframe-покрытия
+
+Пробы: `C:\TEMP\opencode\iframeprobe.mjs` (страница с same-origin iframe, вложенный 404-document),
+`C:\TEMP\opencode\errframe.mjs` (непойманное исключение внутри iframe).
+
+| Источник | Описание | Оценка | Статус |
+|---|---|---|---|
+| index.mjs:626-633 | **F5: axe не сканирует iframe.** `axe.run` вызывается `page.evaluate` — только main frame; эвристики же ходят по всем фреймам (L648), и строка 0.5.0 «iframes done» закрывала именно их. Проба: input без label внутри same-origin iframe → у страницы `axe=[]`, тот же контент как отдельная страница → `axe=["label"]`. Коммент L644 «audit every frame» создаёт ложное ощущение полного покрытия. Фикс-кандидат: `addScriptTag(AXE_PATH)` + `axe.run` в каждом same-origin фрейме,Violations с суффиксом `[iframe url]` как у эвристик (L658); кросс-ориджин — platform-ограничение, задокументировать | M | open |
+| index.mjs:582 | **F6: 404 iframe-документа без URL.** Response-слушатель пропускает ВСЕ `document` (защита от двойного счёта главной страницы), но для вложенных frame это единственный сигнал: проба badframe → net только generic-строка `Failed to load resource… 404` без URL, в отчёте не видно, какой embed сломан; с фиксом F4 (отброс generic-строк) такой iframe станет вовсе невидим — фиксить вместе/раньше F4. Кандидат: не пропускать `document` для не-main фреймов (`response.frame() !== page.mainFrame()`) | S | open |
+| index.mjs:619 | Ожидание картинок перед golden — `document.images`: light DOM, изображения внутри open shadow root не дожидается → риск флейка golden у shadow-компонентов (эвристики их видят, L111). Кандидат: обход shadowRoot при сборе images | S (tiny) | open |
+
+Проверено и **не** является дефектом (чтобы не переоткрывать): непойманное исключение внутри iframe попадает в net-находки (`errframe.mjs`: `ReferenceError…`, exit 1); эвристики обходят open shadow DOM (index.mjs:109-111).
+
+**Очередь четвёртого прохода:** F6+фикс F4 — одним коммитом (иначе F4 глушит 404-embed'ы); F5 — отдельным M-шагом
+(реальный класс находок на SPA с iframe-виджетами); tiny-пакет (shadow images) — к третьей очереди третьего прохода.
+
 ### Приоритетная очередь
 
 1. D1 + D2 + строгие ключи конфига + LICENSE (все S, активные дефекты). — done 0.5.0
