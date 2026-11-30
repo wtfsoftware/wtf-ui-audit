@@ -174,6 +174,10 @@ describe('reports', () => {
     expect(lines[5]).toBe('::warning title=wtf-ui-audit::annotations capped at 5 of 60');
     expect(ghLines(report).some((l) => l.includes('[tiny-font]'))).toBe(false);
     expect(ghLines(report).some((l) => l.includes('capped at'))).toBe(false);
+    // boundary: exactly cap findings are not truncated — nothing was dropped
+    const exact = { ...report, pages: [fakePage({ heuristics: Array.from({ length: 5 }, (_, i) => ({ rule: 'r' + i, selector: 's', detail: 'd', level: 'error' })) })] };
+    expect(ghLines(exact, 5)).toHaveLength(5);
+    expect(ghLines(exact, 5).some((l) => l.includes('capped at'))).toBe(false);
   });
   it('writeAtomic publishes content and leaves no tmp sibling', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ua-wa-'));
