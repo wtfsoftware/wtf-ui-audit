@@ -5,6 +5,42 @@ Tool version is stamped into every `report.json` as `toolVersion` and printed by
 directory updates all of them at once; check what a given report was produced
 with via its `toolVersion`.
 
+## 0.8.0 - 2026-11-30
+
+Third- and fourth-pass review fixes — gate precision, honest CI output, an agent-safe
+MCP transport, and iframe coverage:
+
+- **Net signal stops lying** (red-proofed): `net::ERR_ABORTED` (deliberate cancels — SPA
+  unmounts, navigation with in-flight requests) is no longer a finding; the generic
+  URL-less `Failed to load resource… 404` console line is dropped (one 404 counted
+  twice, inflating `net=`), and nested iframe documents now report their own 404 **with
+  the url** — previously every `document` response was skipped, so a broken embed was
+  invisible or anonymous.
+- **The MCP transport behaves under an agent**: tool calls **serialize** (two
+  concurrent runs fought over one `--serve` port — and the loser silently audited the
+  other run's server); `notifications/cancelled` kills the running child's whole
+  process tree, including a request cancelled while still queued; a call with
+  `_meta.progressToken` receives `notifications/progress` while the audit streams.
+- **axe audits every iframe**, not just the main frame — an unlabeled input inside a
+  widget embed was invisible while heuristics already saw it. Findings carry an
+  `[iframe <url>]` tag; gone or restricted frames are skipped.
+- **Atomic publication**: `report.json/html/junit/sarif`, the baseline and goldens are
+  written to a temp file and renamed — a crash mid-write no longer corrupts the
+  ratchet file in your repository.
+- **Target-scan caps**: `small-target`/`target-spacing` cap at 1000 targets per frame
+  (like the focus scan): overflow is declared via `targetSkipped` in `report.json` and
+  `targets unchecked=N` in the HTML instead of turning a hypermarket page into a
+  page-error on evaluate timeout.
+- **`--fail-on perf`** (contract change): perf-budget breaches are their own kind, no
+  longer folded into `heur`. Baseline note: keys `heur|perf-budget…` move to `perf|…`,
+  so perf findings can resurface once after upgrading — re-run with `--update-baseline`
+  deliberately.
+- **Honest CI outputs**: GitHub annotations announce truncation (`annotations capped at
+  N of M`), and the JUnit `<testsuite>` carries a `skipped=` attribute for
+  Maven-style consumers.
+- Golden capture waits for images inside **open shadow roots** (the decode pass pierces
+  shadow DOM), removing a flake for shadow components.
+
 ## 0.7.1 - 2026-11-30
 
 - **GitHub Action `fail-on` input documented the real categories**: it advertised
