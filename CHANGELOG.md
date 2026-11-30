@@ -5,6 +5,14 @@ Tool version is stamped into every `report.json` as `toolVersion` and printed by
 directory updates all of them at once; check what a given report was produced
 with via its `toolVersion`.
 
+## 0.7.1 - 2026-11-30
+
+- **GitHub Action `fail-on` input documented the real categories**: it advertised
+  `all|...|perf`, but the CLI rejects anything outside `axe|heur|net|golden|page`
+  with exit 2 — the advertised values were phantom controls. The CLI, MCP and npm
+  package behavior is unchanged; the tag exists so the corrected action can be
+  pinned (`uses: wtfsoftware/wtf-ui-audit@v0.7.1`).
+
 ## 0.7.0 - 2026-11-30
 
 Second-pass review fixes (all red-proofed in the self-test) plus the action surface:
