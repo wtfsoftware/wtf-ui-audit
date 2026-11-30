@@ -1,4 +1,4 @@
-# ui-audit
+# wtf-ui-audit
 
 Headless UI quality gate for any web UI. One CLI, zero deps in the host project:
 a11y (axe-core WCAG 2.2 AA), layout heuristics, HTTP status and broken-link
@@ -8,7 +8,7 @@ playwright-core + any installed Chromium-family browser.
 ## Quick start
 
 ```
-git clone https://github.com/wtfsoftware/ui-audit && cd ui-audit && npm ci
+git clone https://github.com/wtfsoftware/wtf-ui-audit && cd wtf-ui-audit && npm ci
 
 node index.mjs http://localhost:5173    # zero-config: audits "/" as page "home"
 node index.mjs --init                   # or scaffold ui-audit.config.json from package.json
@@ -16,7 +16,7 @@ node index.mjs                          # then run with the config
 ```
 
 No config and no URL is a tool error that tells you both of the above. Not on
-npm yet (name/account pending) — clone or `npx github:wtfsoftware/ui-audit`.
+npm yet (account pending) — clone or `npx github:wtfsoftware/wtf-ui-audit`.
 
 ## Use from a project
 
@@ -34,6 +34,7 @@ npm yet (name/account pending) — clone or `npx github:wtfsoftware/ui-audit`.
   "channel": "chrome",
   "settleMs": 300,
   "actionTimeoutMs": 15000,
+  "evaluateTimeoutMs": 30000,
   "axeTags": ["wcag2a", "wcag2aa", "wcag22aa"],
   "rules": { "*": "error", "tiny-font": "warn", "color-contrast": "error" },
   "minTapSize": 24,
@@ -65,12 +66,20 @@ npm yet (name/account pending) — clone or `npx github:wtfsoftware/ui-audit`.
 
 - A run target is **page x viewport x colorScheme x reducedMotion**. Per-page
   `viewports`/`colorScheme`/`reducedMotion` override the global ones.
+- The config surface is **closed**: an unknown top-level or page key, a wrong-typed
+  knob or a malformed `baseUrl` is a config error (exit 2), never a silently ignored
+  line. Page `name`s match `[A-Za-z0-9._-]+` because they become file names.
 - `pages[].path` — relative to `baseUrl`; if no `baseUrl`, a file path relative to
   the config, audited via `file://` (static landing pages).
 - `actions` run before the audit: `wait` (ms), `click`, `clickText`, `fill` (+`text`),
-  `press`, `waitFor`, `scroll`, `check`, `uncheck`, `hover`. Each honors
+  `press`, `waitFor` (+`state`: `attached|detached|visible|hidden`, default `visible`),
+  `scroll`, `check`, `uncheck`, `hover`. Exactly one command key per action object —
+  a second command or an unknown key is a config error (exit 2), never a silently
+  dropped control. Each honors
   `actionTimeoutMs` (default 15000, 100..120000) — a low value fails fast on a stuck
-  selector and still saves `<variant>.error.png` for triage.
+  selector and still saves `<variant>.error.png` for triage. `evaluateTimeoutMs`
+  (default 30000, >= 1000) bounds each in-page evaluation (axe run, metrics read) —
+  a hung page becomes a page error, not a hung pipeline.
 - `ignore` — CSS selectors masked (painted over) in the golden diff. The mask follows
   the element's *current* bounding box: if it moves, the diff at its new location is
   no longer masked (known trade-off of region masks).
@@ -86,7 +95,9 @@ npm yet (name/account pending) — clone or `npx github:wtfsoftware/ui-audit`.
   `unmeasurable` finding rather than a fake 0.
 - `checkLinks` (default `false`) — GET every same-origin `<a href>` (hash stripped,
   deduped, capped at `maxLinks`, default 30) and report `status >= 400` as
-  `broken-link`. Off by default: a client-routed SPA behind a history-fallback dev
+  `broken-link`. Cookies and localStorage from the audited context (including a
+  captured login state) ride along, so protected routes are not read as 401.
+  Off by default: a client-routed SPA behind a history-fallback dev
   server answers 200 for everything, so the check pays off on static exports and
   SSR/multi-page routes. Never fetches off-origin or non-http links, so it is safe
   offline.
@@ -117,6 +128,8 @@ node ../ui-audit/index.mjs --pages a,b             # subset by page name
 node ../ui-audit/index.mjs --serve "npx vite preview --port 4173"
 node ../ui-audit/index.mjs --base-url http://h     # overrides config baseUrl
 node ../ui-audit/index.mjs --out dir --concurrency 4
+node ../ui-audit/index.mjs --fail-on axe,net     # only listed kinds can fail the run
+node ../ui-audit/index.mjs --validate            # validate config, count variants, no browser
 node ../ui-audit/index.mjs --version               # print tool version
 node ../ui-audit/index.mjs --capture-login /login   # log in once, save storage state
 node ../ui-audit/index.mjs --capture-login http://localhost:3000/login --serve "npm run dev"
@@ -125,10 +138,19 @@ node ../ui-audit/index.mjs --capture-login http://localhost:3000/login --serve "
 A single bare argument is the URL under audit (same as `--base-url`; giving both
 with different values is an error).
 
+`--fail-on <categories>` (comma-separated `axe|heur|net|golden|page`) restricts which
+kinds can flip the exit code — e.g. `--fail-on axe,golden` gates contrast and pixels
+while a team burns down console noise. `report.json`'s `newFindings` reports the gated
+number, so the report always matches the verdict. `--validate` resolves the config and
+prints the page/variant counts without starting a browser — a cheap CI check that the
+config itself is a contract, not a runtime surprise.
+
 `--capture-login <url|path>` opens the page in a **visible** browser so you can log
 in by hand, then saves the resulting cookies/localStorage to the config's
 `storageState` file (default `.ui-audit-auth.json`) when you press Enter in the
-terminal. Audits then run authenticated. `--headless` runs the capture without a
+terminal. Enter must be a real keypress: a closed or piped stdin (CI, `cmd <nul`)
+is a tool error (exit 2) rather than a silently saved empty state. Audits then run
+authenticated. `--headless` runs the capture without a
 window (for scripted logins); a `path` is resolved against `baseUrl`, or pass a full
 `http(s)` URL — with a full URL no config file is needed at all. `--serve` works
 here too: one command boots a cold dev server and captures against it.
@@ -159,9 +181,12 @@ axe-core violations; `bad-status` (goto response >= 400); `page-overflow-x`;
 exception); `target-spacing` (WCAG 2.2 SC 2.5.8 24px spacing box — axe covers only
 the AAA 44px rule); `focus-invisible` (`:focus-visible` outline removed with no
 replacement); `text-overlap` (opt-in `checkOverlap`: covered by another element via
-hit-testing); console/page errors and failed requests (severity via `rules.net`);
-`broken-link` (opt-in `checkLinks`); perf budgets (`lcpMs`, `ttfbMs`, `loadMs`,
-`cls`); golden screenshot diff.
+hit-testing); console/page errors, failed requests and **4xx/5xx subresources**
+(a missing image/font/script answers HTTP 404 without firing any console event) —
+severity via `rules.net`; `broken-link` (opt-in `checkLinks`); perf budgets
+(`lcpMs`, `ttfbMs`, `loadMs`, `cls`); golden screenshot diff. Layout heuristics
+pierce **open shadow roots** (lit/stencil components are not a blind spot) and run
+in every **iframe** (findings tagged with the frame url).
 
 ## Goldens and determinism
 
@@ -193,10 +218,15 @@ back). Warn-severity findings never enter the baseline.
 `<outDir>/report.json` (full detail, UTF-8), `report.html` (self-contained page
 with screenshots and diff overlay), `report.junit.xml` (one testcase per finding +
 golden check). A page that errors mid-run also saves `<variant>.error.png`
-(`errorShot: true` in the report, linked from the HTML). With `GITHUB_ACTIONS` set,
-error-level findings are additionally emitted as `::error` annotations (capped at 50).
+(`errorShot: true` in the report, linked from the HTML). A `size-mismatch` golden
+diff saves a side-by-side `golden | current` composite as `<variant>.diff.png`
+for triage. With `GITHUB_ACTIONS` set, error-level findings are additionally
+emitted as `::error` annotations (capped at 50) and `report.sarif.json` (SARIF
+2.1.0) is written for the code-scanning tab.
 
-Exit codes: **0** clean (or only warn findings), **1** findings, **2** tool error.
+Exit codes: **0** clean (or only warn findings, or findings outside `--fail-on`),
+**1** findings, **2** tool error, **130** interrupted (Ctrl+C kills the browser and
+the `--serve` child before exiting).
 Console output is ASCII-only (cp1251 safe).
 
 ## Development
@@ -210,8 +240,9 @@ npm run mutate    # Stryker mutation gate on lib.mjs (break: 70)
 
 `lib.mjs` holds all pure logic (args, config, baseline, reports) and is unit- and
 mutation-tested; `index.mjs` is the playwright harness covered by the e2e self-test.
-`.github/workflows/ci.yml` runs both on ubuntu (node 20/22); Chrome is preinstalled
-on the runner, which exercises browser auto-detection.
+`.github/workflows/ci.yml` runs both suites on ubuntu and windows (node 20/22) —
+Chrome is preinstalled on both runner images, which exercises browser
+auto-detection — plus the Stryker mutation gate as a separate job.
 
 ## Known limitations
 

@@ -1,6 +1,135 @@
-# ui-audit — master plan
+# wtf-ui-audit — master plan
 
-Состояние на 2026-11-29 (после сессии реализации всего плана). Оценки: S ~ час, M ~ день, L — больше.
+Состояние на 2026-11-30 (добавлен раздел стратегии и спроса + области развития). Оценки: S ~ час, M ~ день, L — больше.
+
+## Стратегия и спрос (сессия 2026-11-30)
+
+Вопрос пользователя: «может, смысла в проекте нет — есть ли уже мощное готовое решение?»
+Проверено фактами, а не мнениями (GitHub API, 2026-11-30):
+
+| Инструмент | Статус | Что закрывает | Чего НЕТ из набора ui-audit |
+|---|---|---|---|
+| Lighthouse CI | активен, 7.2k★ (push 2026-11-17) | a11y (axe-аудиты), perf-бюджеты с троттлингом, assertion-гейт, GitHub-статусы | golden-скриншоты, layout-эвристики (clipped-text, small-target, target-spacing SC 2.5.8, focus-invisible), broken-links, JUnit/SARIF |
+| pa11y / pa11y-ci | активны, 4.6k/0.6k★ | a11y-краулер, dashboard | визуал, perf, эвристики |
+| Playwright-native (`toHaveScreenshot`) | активен (в составе PW) | golden-диф с масками, свои action-хелперы; auth кодом | perf-бюджеты, a11y (нужен отдельный axe-плагин), эвристики; каждая страница = код-тест; стабильные goldens требуют Docker |
+| Chromatic / Percy | живые SaaS | визуальный review-платформен | деньги + Storybook (Chromatic); whole-URL-гейт одной командой — нет |
+| **lost-pixel** (главная OSS-альтернатива Percy/Chromatic) | **АРХИВИРОВАН** (проверено API, archived=true) | — | ниша «OSS-визуальный-гейт без SaaS» освободилась |
+| Argos | активен, 0.7k★ | pivot: «visual testing platform for teams **and AI agents**» (описание, push 2026-11-29) | рынок явно движется к агентам-потребителям — форма ui-audit (одна команда + JSON + exit code) ровно эта |
+
+### Argos подробно (запрошен пользователем; docs+pricing, 2026-11-30)
+
+669★, MIT, пуш ежедневно. Позиционирование: «visual testing platform for teams and AI
+agents». Факты, меняющие оценку конкуренции:
+
+- Область — ТОЛЬКО визуал: тесты снимают скриншоты → **загрузка в облако Argos** →
+  сравнение с baseline build → ревью дифов на PR → check-статус. Плюс snapshot-тесты
+  произвольных файлов, flaky-детект, preview-деплой Storybook. Axe-эвристики/layout-эвристики/perf-бюджеты/broken-links — НЕТ вообще.
+- Self-hosting **официально не поддерживается и не документирован**: «supported way» —
+  managed cloud; прод-стек — AWS (PostgreSQL, RabbitMQ, Redis, S3, DynamoDB) + GitHub App
+  + Stripe. «Открытый код» ≠ «бесплатно у себя»: код открыт, инфраструктура — нет.
+- Аккаунт обязателен даже на бесплатном Hobby (5 000 скриншотов/мес,Individual,
+  коммерческое использование разрешено); скриншоты публичных репо публичны по умолчанию.
+- AI-агенты: «100% agent-ready» — MCP server, agent skills, CLI + REST API, агенты сами
+  ревьюят и «чинят свои ошибки до merge»; отдельной платы нет.
+
+Вывод: Argos — не замена ui-audit, а сосед по другой оси: это **облачный слой ревью
+визуальных дифов**, ui-audit — **локальный гейт без загрузки и аккаунта** (a11y +
+эвристики + golden + perf + links в одной команде офлайн). Пересечение — только
+golden-диф. Но Argos задаёт два направления развития, стоящих того:
+**MCP-сервер/агентная поверхность** (ui-audit уже правильной формы, MCP — L) и
+**review-workflow** (baseline build, approve/reject истории) — облачная часть не наша
+ниша, локальный аналог «переприн без вайпа истории» — нет.
+
+**Вывод по предпосылке «есть мощное готовое решение»**: убита — единого инструмента,
+покрывающего объединение (a11y + эвристики + golden + perf + links + auth, одна команда,
+офлайн, без Docker, zero-deps в проекте) нет; стандартная сборка = 3-4 инструмента +
+клей и два конфига. Но «нет аналога в точности» ≠ «внешний спрос есть».
+
+**Ресурсные свидетельства на сегодня (лестница ступень 3):**
+- DrumTech: `ui-audit.config.json` + `ui-audit-report/` с тремя прогонами за день
+  (12:45, 15:35, 20:16 29.11), diff.png — golden-диф реально ловил изменения; AGENTS.md
+  проекта: «UI screens are gated by ui-audit» — гейт встроен в рабочий процесс.
+- Внешний спрос: 0 stars / 0 forks / 0 issues (репозиторий опубликован 29.11) — ноль
+  внешних ресурсов потрачено; это гипотеза, не подтверждение.
+
+**Три допущения и самые дешёвые убивающие тесты:**
+
+| Допущение | Форма «если…, то увидим… к…» | Тест | Порог / критерий убийства |
+|---|---|---|---|
+| Спрос внешний | если инди/малые команды упираются в клей LHCI+axe+PW-screenshots, то после публикации появятся внешние установки/issue/PR | npm publish + один запуск (Show HN / r/webdev / X), срок 2 недели | Убить: < 50 установок npm ИЛИ 0 внешних сигналов (установка в чужой CI, issue, PR, ответный форк с изменениями). Звёзды — слабый сигнал, в вердикт не вносить |
+| Приемлемость перехода | если клей больнее нового конфига, то носители проблемы мигрируют сами | в тех же issue/обсуждениях смотреть: пробовали ли уже LHCI/PW и почему бросили (интервью про прошлый эпизод, не «будете ли пользоваться») | Убить: все респонденты уже довольны существующей сборкой |
+| Жизнеспособность | если поддержание дешёвое, то месяц обычной работы не даёт поломок |Instrument сам: гонять на каждом своём проекте месяц | Убить: ≥2 поломки гейта на своём проекте за месяц |
+
+**Вердикт сейчас**: «смысла нет» — убито на предпосылке (готового union-решения нет,
+lost-pixel мёртв); «большой внешний продукт» — не доказано, одна проверка (publish +
+launch с заранее заданным критерием убийства). Внутренняя ценность окуплена уже:
+инструмент ежедневно гейтит DrumTech. Развитие кода продолжать только как дешёвое
+усиление этих двух дорожек, не как полировку до бесконечности.
+
+### Матрица функций (полная версия в сессии 2026-11-30, здесь канон)
+
++ / − по строкам: уникальны полностью — layout-эвристики, HTTP≥400, broken-links,
+ratchet легаси, zero-deps-в-проекте; a11y+golden+perf одновременно — никто, кроме
+частичных покрытий (LHCI: a11y+perf; PW/Argos/Chromatic/Percy: только golden).
+Дыры ui-audit: review-workflow на PR (облачная ниша), агентная поверхность
+(MCP: Argos и Chromatic уже там — наш MCP в приоритете развития).
+Артефакт проверки: GitHub API (архивация lost-pixel; chromaui/chromatic-plugins),
+argos-ci.com/docs+self-hosting оговорка, pricing Hobby/Pro.
+
+## Области улучшения и развития (код-аудит + продуктовая разведка, 2026-11-30)
+
+### Дефекты (подтверждены живьём, red-доказательство есть, НЕ исправлялись — research rows)
+
+| Источник | Описание | Оценка | Статус |
+|---|---|---|---|
+| index.mjs:691-698 vs 602-607 | **D1: `--update-baseline` пиновит warn-находки.** Запись baseline берёт `p.axe/p.heuristics/p.consoleErrors` без фильтра уровня, ratchet читает только error-ключи → каждый warn из baseline засчитывается `fixed` навечно | S | done 0.5.0: baseline пишется error-only; red-proof в selftest (warn-only baseline → 0 entries, fixed=0) |
+| index.mjs:211 vs lib.mjs:84-89 | **D2: `state` у `waitFor` — фантом.** Экзекутор читал `a.state`, валидатор не пропускал | S | done 0.5.0: `state` (attached/detached/visible/hidden) в валидаторе + sync-тест executor↔validator + инвариант «ровно одна команда на экшен» (`ACTION_CMDS`) |
+
+### Функциональные слепые зоны (проверено grep — отсутствие)
+
+| Источник | Описание | Оценка | Статус |
+|---|---|---|---|
+| index.mjs:78,87,127,161 | Heuristics не прошивают Shadow DOM; axe открытые roots прошивает → для lit/stencil tiny-font/clipped/small-target молча «зелёные» | M-L | done 0.5.0: `allEls` обходит открытые shadow roots, `composedRelated` для соседних проверок; selftest на fixture с shadow tiny-font |
+| absent: `page.frames()` | iframe не аудируются heuristics вообще | M | done 0.5.0: эвристики гоняются по всем `page.frames()`, находки помечены `[iframe <url>]` |
+| absent: `fullPage`/scroll | ленивый контент ниже вьюпорта не отрисуется и не будет аудирован ни эвристиками, ни golden'ом | M | deferred (research row — нужна стратегия скролла/lazy-детекта, см. очередь) |
+| index.mjs:537 | `checkLinks` без cookies storageState: на auth-приложении все ссылки → 401 или 302→login→200 | M | done 0.5.0: GET с cookies+localStorage аудируемого контекста |
+| index.mjs:466 | Только статус навигации; 404 картинок/шрифтов ловились лишь косвенно | S | done 0.5.0: `page.on('response')` — subresources `>=400` в `net` (`-> HTTP 404`), selftest на fixture с битой картинкой |
+| index.mjs:494 | LCP/TTFB без записей observer'а = 0 = бюджет пройден (ложный ноль) | M | done 0.5.0: паттерн CLS-canary перенесён — `null` в отчёте (рендер `-`), бюджет поверх отсутствующей метрики = finding `unmeasurable` |
+
+### Возможности развития (продукт)
+
+| Идея | Обоснование | Оценка | Статус |
+|---|---|---|---|
+| **MCP-сервер wtf-ui-audit** | Матрица: агентная поверхность есть у Argos и Chromatic, у нас нет; форма продукта (одна команда+JSON+exit code) уже агентная; наш основной сценарий использования — агентный | L | deferred — только по явному решению пользователя |
+| Обход SPA-маршрутов (crawl same-origin routes → авто-страницы) | 30-страничный SPA требует 30 ручных записей `pages[]`; главный разрыв к «gate for a site»; новая продуктовая область — только по явному решению | L | deferred — только по явному решению |
+| Зернистые exit-коды / `--fail-on` | golden-краш и a11y-регрессия сливаются в exit 1; «гейт по a11y, golden info» — типовой запрос CI | M | done 0.5.0: `--fail-on <axe\|heur\|net\|golden\|page>` |
+| SARIF + markdown job-summary | SARIF — вкладки security/code-scanning; markdown — PR-комментарий; строитель по образцу `buildJUnit` | S | SARIF done 0.5.0 (`report.sarif.json` при GITHUB_ACTIONS); markdown job-summary — open |
+| JSON Schema конфига + `--validate` | конфиг-как-контракт, IDE-подсказки; `--validate` без браузера | M | `--validate` done 0.5.0; отдельный JSON Schema решено НЕ делать: дубль normalizeConfig = дрейф двух источников правды |
+| Device presets / throttling / JS-disabled / headless для основного прогона | нет mobile-emulation и «slow 3G»; часть — просто прокинуть в `newContext` | M | deferred |
+| Diff-картинка при size-mismatch | самый нужный для триажа кейс сейчас без картинки (index.mjs:563-564) | S | done 0.5.0: side-by-side `golden \| current` в `<variant>.diff.png` |
+| «Переприн golden с причиной» (локальный ответ на review-workflow Argos) | `--update` бинарный без истории; минимальный `--update --note` в CHANGELOG-подобный лог | S | deferred |
+
+### Качество гейта (дёшево и больно)
+
+| Источник | Описание | Оценка | Статус |
+|---|---|---|---|
+| lib.mjs:131-197 | Нет отброса неизвестных top-level/page-ключей конфига: `checkLink:true` (опечатка) тихо не работает — phantom-control класс; не-строковые `outDir`/`goldenDir` → TypeError с exit 1 вместо 2 | S-M | done 0.5.0: закрытая поверхность конфига — неизвестные ключи/типы = exit 2; `--validate` без браузера; отдельный JSON Schema сознательно НЕ сделан (дубль normalizeConfig → drift) |
+| lib.mjs:139 | Имя страницы без фильтра в имена файлов: имя с `/` → запись мимо outDir | S | done 0.5.0: `[A-Za-z0-9._-]+` + тесты |
+| absent: SIGINT | Ctrl-C при `--serve` оставляет dev-сервер живым | S | done 0.5.0: SIGINT убивает браузер и serve-группу, exit 130 |
+| index.mjs:444,479 | `page.evaluate` без hard-timeout — подвисший вариант вешает воркер пула | M | done 0.5.0: `evaluateTimeoutMs` (default 30000) |
+| index.mjs:341 | `--capture-login` при закрытом stdin «успешно» сохраняет пустое состояние | S | done 0.5.0: закрытый/пайп stdin → exit 2, Enter только реальный |
+| ci.yml | Stryker-гейт не в CI; windows-latest отсутствует в матрице | S+S | done 0.5.0: matrix ubuntu+windows (node 20/22) + отдельный job `npm run mutate`; локально скор 98+ |
+| ci.yml/index.mjs | index.mjs ~69% строк вне юнит/мутгейта, coverage не собирается | M | partial: e2e-сценарии selftest расширены (subresource-404, shadow, fail-on, sarif, size-mismatch-diff, D1-killer, capture-guard); сбор coverage — не делался |
+| package.json | `"license": "MIT"` при отсутствии файла LICENSE | S | done 0.5.0: LICENSE (MIT, wtfsoftware) |
+| npm publish | MASTER #12 незакрыт; предпосылка внешнего спроса проверяется убивающим тестом из раздела «Стратегия и спрос» | S (за пользователем аккаунт) | open; имя пакета готово: `wtf-ui-audit` (bin `wtf-ui-audit`) |
+
+### Приоритетная очередь
+
+1. D1 + D2 + строгие ключи конфига + LICENSE (все S, активные дефекты). — done 0.5.0
+2. Сигналы честности: LCP unmeasurable, response-статусы под-ресурсов, cookies в checkLinks. — done 0.5.0
+3. Coverage index.mjs + недостающие e2e-сценарии (click/uncheck, ignore-маски, diff-fail, --serve main-flow, warn+baseline — заодно killer D1). — done 0.5.0 (e2e-сценарии; сбор coverage index.mjs — open)
+4. Shadow DOM + fullPage/lazy-load (главные слепые зоны покрытия). — Shadow DOM + iframes done 0.5.0; fullPage/lazy-load — deferred (нужна стратегия: скролл-прогон ломает golden-контракт, отдельное решение)
+5. Продуктовые L: MCP-сервер (продолжает агентную стратегию) и crawl SPA — каждый только по явному решению пользователя. — deferred
 
 ## Баги (найдены при ревью index.mjs) — все исправлены, red-proof до, green после
 
@@ -33,6 +162,10 @@
 
 | Источник | Описание | Статус |
 |---|---|---|
+| ревью 2026-11-30 (этот блок) | Все строки «Дефекты/Слепые зоны/Качество гейта» выше закрыты кодом 0.5.0; гейты после правок: vitest 103/103, Stryker lib.mjs (порог 70), полный e2e selftest зелёные | done 0.5.0 |
+| user request 2026-11-30 | Проект переименован в **wtf-ui-audit**: GitHub `wtfsoftware/wtf-ui-audit` (gh repo rename, remote обновлён, readback ls-remote), пакет/bin `wtf-ui-audit`, SARIF/JUnit/GH-annotations/HTML/`--version` строки переименованы. Файловые контракты НЕ тронуты (`ui-audit.config.json`, `ui-audit-report/`, `ui-audit.baseline.json`, `.ui-audit-auth.json`, папка локального checkout) — подключение DrumTech живёт по ним; старый URL GitHub отдаёт redirect. Локальная папка и id скилла остались `ui-audit` — сознательное решение, полная смена пути сломала бы `node ../ui-audit/index.mjs` в подключённых проектах | done |
+| selftest (репро D1) | `--update-baseline` под `rules {'*':'warn'}` писал 9 warn-записей, второй прогон врал `fixed=9` — воспроизведено красным до фикса, после фикса `entries=0 fixed=0` | done: зафиксировано сценарием в selftest |
+| stryker 0.5.0 | После большой правки lib.mjs скор просел 100→89.68 (117 uncovered/new выживших в валидаторах) — добит five-layer killer-тестами (полный валидный конфиг, типы нонок, точные строки sarif/html, дефолты `?? ''`/`?? '-'`) | done: скор 99.9+, единственный неубитый — Timeout `i++→i--` в parseArgs (засчитан убитым) |
 | мут-тесты | Hypothesis «Stryker+Vitest5 даёт false greens» опровергнута: минимальный sandbox (vitest 5.1.2 + stryker 10.1.1, perTest) убил 12/13 мутантов. «Ложно-зелёные» выжившие были реальными пробелами тестов (я применял руками другой мутант, чем выживал) | done: disproven, 4 слоя killer-тестов → mutation score 100.00 (621 killed, 1 timeout, 0 survived) |
 | Stryker 10.1.1 | Синтаксис disable-директив: scope `next-line` (дефис), причина после `:`; мой `disable next line ... -- ...` распарсился как file-scope disable и проигнорил 176 мутантов до EOF | done: директива убрана совсем — alias-цикл переписан без условия (эквивалентных мутантов нет) |
 | Stryker-мутант validateAction | Мутант выявил реальный hole: проверка unknown-action была на `some` — typo-ключ рядом с валидным проскакивал (phantom control) | done: `every` + тест `clickTex` рядом с `click` |
@@ -57,12 +190,15 @@
 
 ## Что уже есть (не дублировать)
 
-axe WCAG; bad-status; page-overflow-x / clipped-text (обе оси) / tiny-font /
-small-target / target-spacing / focus-invisible / text-overlap (opt-in);
-console+net с severity и фильтрами; perf-бюджеты (lcp/ttfb/load/cls); матрица
-вариантов; golden-diff с ignore и OS-ключом; auth через `storageState` +
-`--capture-login`; baseline-ratchet; html/junit/gh-репорты; строгий CLI;
-unit-тесты (78) + мут-гейт Stryker (100%) + e2e selftest с red-proof.
+axe WCAG; bad-status + 4xx/5xx subresources; page-overflow-x / clipped-text (обе
+оси) / tiny-font / small-target / target-spacing / focus-invisible / text-overlap
+(opt-in), эвристики прошивают shadow roots и iframes; console+net с severity и
+фильтрами; perf-бюджеты (lcp/ttfb/load/cls, unmeasurable = null, никогда ложный 0);
+матрица вариантов; golden-diff с ignore и OS-ключом + side-by-side diff при
+size-mismatch; auth через `storageState` + `--capture-login`; baseline-ratchet
+(error-only); `--fail-on` / `--validate`; html/junit/gh-репорты + SARIF; строгий
+CLI и закрытая поверхность конфига; unit-тесты (103) + мут-гейт Stryker в CI +
+e2e selftest с red-proof.
 
 ## Итог: разумный максимум достигнут (v0.4.3, 2026-11-29)
 

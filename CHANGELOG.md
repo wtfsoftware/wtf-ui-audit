@@ -5,6 +5,43 @@ Tool version is stamped into every `report.json` as `toolVersion` and printed by
 directory updates all of them at once; check what a given report was produced
 with via its `toolVersion`.
 
+## 0.5.0 - 2026-11-30
+
+Signal honesty, a closed config surface, and CI ergonomics:
+
+- **Baseline pins error findings only.** `--update-baseline` used to store warn-level
+  findings too, while the ratchet reads error keys - every warn finding then read as
+  permanently `fixed` on the next run (verified: run1 "BASELINE updated 9 entries",
+  run2 "fixed=9" with nothing changed). Red-proof in the self-test.
+- **Strict config keys**: unknown top-level/page keys, wrong-typed knobs, non-http
+  `baseUrl` and invalid page names are exit-2 config errors, never silent no-ops.
+  Actions now require exactly one command key; `waitFor` gained `state`
+  (`attached|detached|visible|hidden`).
+- **Unmeasurable perf is never a silent pass**: `lcp`/`ttfb`/`load` report `null`
+  (rendered `-`) when the browser produced no entry, and a set budget over a missing
+  metric becomes an `unmeasurable` finding.
+- **4xx/5xx subresources** (missing image/font/script - invisible in Chromium's
+  console as findings) now land in `net`; `checkLinks` sends the audited context's
+  cookies, so authed routes read as authed.
+- **Heuristics pierce open shadow roots** and run in every iframe (tagged with the
+  frame url); previously both were silent blind spots.
+- New CLI: `--fail-on <axe|heur|net|golden|page>` (subset gating of the exit code)
+  and `--validate` (config contract check without a browser). The dead `--mcp` flag
+  is gone (it was accepted and ignored).
+- `--capture-login` refuses to save on closed/piped stdin (exit 2) instead of saving
+  an unconfirmed empty state; Ctrl+C now kills the browser and the `--serve` child
+  and exits 130.
+- `evaluateTimeoutMs` (default 30000) bounds axe/metrics evaluations.
+- `size-mismatch` golden diffs save a side-by-side `golden | current` composite;
+  `GITHUB_ACTIONS` runs also write `report.sarif.json` (SARIF 2.1.0).
+- HTML report renders missing perf values as `-` instead of dropping the field
+  (absent reads as "nothing to worry about", a dash reads as "no data").
+- `LICENSE` added (MIT, referenced by `package.json` since 0.1.0).
+- Project renamed to **wtf-ui-audit** (GitHub repo `wtfsoftware/wtf-ui-audit`, npm
+  package and bin name, SARIF/JUnit/GH-annotation/HTML tool strings). File contracts
+  are unchanged: `ui-audit.config.json`, `ui-audit-report/`, `ui-audit.baseline.json`,
+  `.ui-audit-auth.json` — connected projects keep working; the old GitHub URL redirects.
+
 ## 0.4.3 - 2026-11-29
 
 - `--serve` cleanup on Linux/macOS: dash (`/bin/sh`) forks for `sh -c`, so SIGKILL
